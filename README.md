@@ -15,6 +15,7 @@
   <img alt="Language: Rust" src="https://img.shields.io/badge/language-Rust-b7410e">
   <img alt="Transport: Bluetooth LE HID" src="https://img.shields.io/badge/transport-Bluetooth%20LE%20HID-0a84ff">
   <img alt="Tests: 75 passing" src="https://img.shields.io/badge/tests-75%20passing-2ea44f">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
 </p>
 
 ---
@@ -147,3 +148,7 @@ target/release/onecursor --help               # all options
 - [ ] Windows host
 - [ ] USB bridge dongle (ESP32-S3 / nRF52840) for TVs and locked-down hosts
 - [ ] iPad trackpad gesture passthrough
+
+## License
+
+Released under the [MIT License](LICENSE).
