@@ -5,6 +5,7 @@
 //! One thread means no locks on the input path and no reordering.
 #![cfg(target_os = "macos")]
 
+pub mod classic;
 pub mod cursor;
 pub mod arrange;
 pub mod feedback;
@@ -13,6 +14,7 @@ pub mod fx;
 pub mod login;
 pub mod logo;
 pub(crate) mod paint;
+pub mod paired;
 pub mod peripheral;
 pub mod perms;
 pub mod runloop;

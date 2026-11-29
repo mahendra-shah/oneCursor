@@ -33,10 +33,18 @@ use crate::paint::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape {
+    /// iPhone: rounded corners, Dynamic Island.
     Phone,
+    /// Android phone: squarer corners, punch-hole camera.
+    AndroidPhone,
+    /// iPad: even bezel, camera on the top bezel.
     Tablet,
+    /// Android tablet: 16:10, camera on the long edge.
+    AndroidTablet,
     /// TVs and computers: a landscape screen.
     Screen,
+    /// Not identified yet: dashed outline with a question mark.
+    Unknown,
 }
 
 /// One device as the canvas draws it.
@@ -169,8 +177,10 @@ fn vertical(s: Side) -> bool {
 
 fn natural(t: &Tile) -> (f64, f64) {
     let (w, h) = match t.shape {
-        Shape::Phone => (402.0, 874.0),
+        Shape::Phone | Shape::Unknown => (402.0, 874.0),
+        Shape::AndroidPhone => (412.0, 915.0),
         Shape::Tablet => (820.0, 1180.0),
+        Shape::AndroidTablet => (800.0, 1280.0),
         Shape::Screen => return (1536.0, 864.0),
     };
     if t.landscape { (h, w) } else { (w, h) }
@@ -532,6 +542,8 @@ define_class!(
                 }
                 dropped
             };
+            // The drag is over: hide the dragged copy, repaint the canvas with the device in place.
+            self.sync_ghost(false);
             self.touch_all();
             if let Some((id, c)) = dropped {
                 self.emit(Event::Place { id, parent: c.parent, edge: c.side, span: c.span });
@@ -995,8 +1007,10 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
     let r = xf.rect(r);
     let short = r.size.width.min(r.size.height);
     let rad = match t.shape {
-        Shape::Phone => short * 0.14,
+        Shape::Phone | Shape::Unknown => short * 0.14,
+        Shape::AndroidPhone => short * 0.09,
         Shape::Tablet => short * 0.06,
+        Shape::AndroidTablet => short * 0.04,
         Shape::Screen => 3.0,
     };
     if selected {
@@ -1010,6 +1024,9 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
     }
     let body = rounded(r, rad);
     fill_path(&body, 0x151515, alpha);
+    if t.shape == Shape::Unknown {
+        dashed(&body, 4.0, 3.0);
+    }
     stroke_path(&body, if selected { 0x8a8a8a } else { 0x555555 }, alpha, 1.0);
     let inset = (short * 0.035).clamp(2.0, 5.0);
     let scr = nsrect(r.origin.x + inset, r.origin.y + inset, r.size.width - 2.0 * inset, r.size.height - 2.0 * inset);
@@ -1023,6 +1040,44 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
             nsrect(r.origin.x + inset + short * 0.05, r.origin.y + (r.size.height - iw) / 2.0, ih, iw)
         };
         stroke_path(&rounded(isl, ih / 2.0), 0x555555, alpha, 1.0);
+    }
+    let portrait = r.size.height >= r.size.width;
+    let cam = |cx: f64, cy: f64, d: f64| stroke_path(&NSBezierPath::bezierPathWithOvalInRect(nsrect(cx - d / 2.0, cy - d / 2.0, d, d)), 0x555555, alpha, 1.0);
+    match t.shape {
+        // Punch-hole camera near the top (or the side, in landscape).
+        Shape::AndroidPhone if short > 30.0 => {
+            let d = (short * 0.07).clamp(3.0, 7.0);
+            if portrait {
+                cam(r.origin.x + r.size.width / 2.0, r.origin.y + inset + short * 0.07, d)
+            } else {
+                cam(r.origin.x + inset + short * 0.07, r.origin.y + r.size.height / 2.0, d)
+            }
+        }
+        // iPad: camera centred on the top bezel (the long edge in landscape).
+        Shape::Tablet if short > 30.0 => cam(r.origin.x + r.size.width / 2.0, r.origin.y + inset / 2.0 + 0.5, 2.5),
+        // Android tablet: camera on the long edge, off to one side, and speaker grilles.
+        Shape::AndroidTablet if short > 30.0 => {
+            let (x0, y0, w, h) = (r.origin.x, r.origin.y, r.size.width, r.size.height);
+            if portrait {
+                cam(x0 + w / 2.0, y0 + inset / 2.0 + 0.5, 2.5);
+                fill(nsrect(x0 + w * 0.3, y0 + h - inset / 2.0 - 0.5, w * 0.12, 1.0), 0x555555, alpha);
+                fill(nsrect(x0 + w * 0.58, y0 + h - inset / 2.0 - 0.5, w * 0.12, 1.0), 0x555555, alpha);
+            } else {
+                cam(x0 + w / 2.0, y0 + inset / 2.0 + 0.5, 2.5);
+                fill(nsrect(x0 + inset / 2.0 - 0.5, y0 + h * 0.35, 1.0, h * 0.3), 0x555555, alpha);
+                fill(nsrect(x0 + w - inset / 2.0 - 0.5, y0 + h * 0.35, 1.0, h * 0.3), 0x555555, alpha);
+            }
+        }
+        // TV: a stand under the screen.
+        Shape::Screen => {
+            fill(nsrect(r.origin.x + r.size.width * 0.42, r.origin.y + r.size.height, r.size.width * 0.16, 3.0), 0x444444, alpha);
+        }
+        Shape::Unknown => {
+            let f = mono((short * 0.35).clamp(14.0, 34.0), true);
+            let q = "?";
+            text(q, r.origin.x + (r.size.width - text_w(q, &f)) / 2.0, r.origin.y + r.size.height * 0.2, &f, 0x444444, alpha, short);
+        }
+        _ => {}
     }
     // D1 tag, name, kind, connection LED, colour tab.
     text(&format!("D{n}"), r.origin.x + 8.0, r.origin.y + 7.0, &mono(9.0, true), c, alpha, 40.0);
@@ -1567,6 +1622,60 @@ impl ArrangeWindow {
             start
         };
         self.canvas.drag_update(mouse, started);
+    }
+
+    /// Development aid: is the dragged copy showing?
+    #[doc(hidden)]
+    pub fn debug_ghost_visible(&self) -> bool {
+        self.canvas.ivars().ghost.borrow().as_ref().is_some_and(|g| !g.isHidden())
+    }
+
+    /// Development aid: the centre of device `id` on the canvas, in world points.
+    #[doc(hidden)]
+    pub fn debug_tile_centre(&self, id: u32) -> Option<(f64, f64)> {
+        let st = self.canvas.ivars().st.borrow();
+        st.placed().get(&id).map(|p| (p.rect.x + p.rect.w / 2.0, p.rect.y + p.rect.h / 2.0))
+    }
+
+    /// Development aid: a real mouse event (0 down, 1 dragged, 2 up) at world point `w`,
+    /// delivered through the canvas's own handlers.
+    #[doc(hidden)]
+    pub fn debug_mouse(&self, kind: u8, w: (f64, f64)) {
+        use objc2_app_kit::{NSEventModifierFlags, NSEventType};
+        let stage = self.canvas.stage();
+        let xf = self.canvas.ivars().st.borrow().xf(stage);
+        let (vx, vy) = xf.pt(w.0, w.1);
+        let at = self.canvas.convertPoint_toView(NSPoint::new(vx, vy), None);
+        let ty = match kind {
+            0 => NSEventType::LeftMouseDown,
+            1 => NSEventType::LeftMouseDragged,
+            _ => NSEventType::LeftMouseUp,
+        };
+        let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            ty,
+            at,
+            NSEventModifierFlags::empty(),
+            0.0,
+            self.window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        );
+        let Some(ev) = ev else { return };
+        unsafe {
+            match kind {
+                0 => {
+                    let _: () = msg_send![&*self.canvas, mouseDown: &*ev];
+                }
+                1 => {
+                    let _: () = msg_send![&*self.canvas, mouseDragged: &*ev];
+                }
+                _ => {
+                    let _: () = msg_send![&*self.canvas, mouseUp: &*ev];
+                }
+            }
+        }
     }
 
     /// What the red close button does (for tests): returns whether the window closed.

@@ -18,21 +18,30 @@ use std::path::Path;
 pub enum DeviceKind {
     Iphone,
     Ipad,
+    /// Android phone (saved as "android", as before the tablet split).
     Android,
+    AndroidTablet,
     AndroidTv,
     Computer,
     Unknown,
 }
 
 impl DeviceKind {
-    pub const ALL: [DeviceKind; 5] =
-        [DeviceKind::Iphone, DeviceKind::Ipad, DeviceKind::Android, DeviceKind::AndroidTv, DeviceKind::Computer];
+    pub const ALL: [DeviceKind; 6] = [
+        DeviceKind::Iphone,
+        DeviceKind::Ipad,
+        DeviceKind::Android,
+        DeviceKind::AndroidTablet,
+        DeviceKind::AndroidTv,
+        DeviceKind::Computer,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             DeviceKind::Iphone => "iPhone",
             DeviceKind::Ipad => "iPad",
-            DeviceKind::Android => "Android phone/tablet",
+            DeviceKind::Android => "Android phone",
+            DeviceKind::AndroidTablet => "Android tablet",
             DeviceKind::AndroidTv => "TV / Android TV",
             DeviceKind::Computer => "Computer",
             DeviceKind::Unknown => "Unknown device",
@@ -44,6 +53,7 @@ impl DeviceKind {
             DeviceKind::Iphone => "iPhone",
             DeviceKind::Ipad => "iPad",
             DeviceKind::Android => "Android",
+            DeviceKind::AndroidTablet => "Android tablet",
             DeviceKind::AndroidTv => "TV",
             DeviceKind::Computer => "Computer",
             DeviceKind::Unknown => "Device",
@@ -146,6 +156,9 @@ pub struct Device {
     /// Sits beside this iPhone/iPad instead of the Mac; `edge` is then its side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<TargetId>,
+    /// The device's Bluetooth address in the Mac's paired list, once identified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 impl Device {
@@ -376,6 +389,7 @@ impl Settings {
             landscape: false,
             span: whole(),
             parent: None,
+            address: None,
         });
         id
     }
@@ -517,6 +531,22 @@ impl Settings {
         (p != d.id && pd.is_ios() && !self.descends_from(p, d.id)).then_some(p)
     }
 
+    /// Name and kind learned from the Mac's Bluetooth list ("Redmi 13C 5G", Android phone).
+    pub fn identify(&mut self, id: TargetId, name: &str, kind: DeviceKind, address: &str) {
+        self.set_kind(id, kind);
+        let taken = self.devices.iter().any(|d| d.id != id && d.name == name);
+        // Replace only a default name ("Device", "iPhone 2"), never one the user chose.
+        let default = self.by_id(id).is_some_and(|d| {
+            DeviceKind::ALL.iter().chain([DeviceKind::Unknown].iter()).any(|k| d.name == k.short_name() || d.name.starts_with(&format!("{} ", k.short_name())))
+        });
+        if let Some(d) = self.by_id_mut(id) {
+            if !name.is_empty() && !taken && default {
+                d.name = name.to_string();
+            }
+            d.address = Some(address.to_string());
+        }
+    }
+
     /// Set the kind; a still-default name follows the kind ("Device 2" → "iPhone").
     pub fn set_kind(&mut self, id: TargetId, kind: DeviceKind) {
         let Some(d) = self.by_id(id) else { return };
@@ -527,7 +557,7 @@ impl Settings {
         let new_name = if had_default_name { Some(self.unique_name(kind, id)) } else { None };
         if let Some(d) = self.by_id_mut(id) {
             d.kind = kind;
-            if kind == DeviceKind::Ipad {
+            if matches!(kind, DeviceKind::Ipad | DeviceKind::AndroidTablet) {
                 d.landscape = true;
             }
             if let Some(n) = new_name {
@@ -539,6 +569,8 @@ impl Settings {
         }
     }
 
+    /// Remove a device. If it is still paired on its side it may reconnect; it then
+    /// comes back as a new device.
     pub fn forget(&mut self, id: TargetId) {
         self.devices.retain(|d| d.id != id);
         self.detach_children(id);

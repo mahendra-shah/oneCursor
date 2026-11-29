@@ -214,6 +214,8 @@ usage: onecursor [doctor|advertise|demo] [options]
     const A_PRIVACY: u32 = 39;
     /// Show a device on the Arrange page (from the Devices page).
     const A_ARRANGE_DEV: u32 = 40;
+    /// Restart the Bluetooth service (clears connections macOS failed to drop).
+    const A_RESET_BT: u32 = 41;
     const SIZES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
     /// The seam starts glowing when the pointer is this close to a device edge.
     const PROXIMITY_PX: f64 = 110.0;
@@ -245,7 +247,6 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
 
     /// Work that must run outside the app borrow (modal alerts, quitting).
     enum Deferred {
-        PromptNewDevice(TargetId),
         Info(String, String),
         OpenLog,
         OpenWindow(Page),
@@ -313,8 +314,18 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         settings_path: PathBuf,
         log_path: PathBuf,
         interval_ms: f64,
+        /// New devices whose setup the window should open on.
         prompts: VecDeque<TargetId>,
-        prompt_open: bool,
+        /// Last subscription snapshot compared with CoreBluetooth's (diagnostics).
+        sub_check: (f64, String),
+        /// Real device names from macOS (by Bluetooth id).
+        names: oc_macos::paired::Names,
+        /// When names were last looked up for unnamed devices (ms).
+        names_at: f64,
+        /// Last logged list of LE links (diagnostics).
+        linked_log: String,
+        /// Devices forgotten while still connected: not re-added until they disconnect.
+        forgotten_live: BTreeSet<String>,
         demo: VecDeque<(f64, Command)>,
         demo_due: Option<f64>,
         demo_repeat_ms: f64,
@@ -390,7 +401,6 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
 
     fn run_deferred(mtm: MainThreadMarker, d: Deferred) {
         match d {
-            Deferred::PromptNewDevice(id) => prompt_new_device(mtm, id),
             Deferred::Info(title, msg) => ui::info(mtm, &title, &msg),
             Deferred::OpenWindow(p) => open_window(mtm, Some(p)),
             Deferred::OpenLog => {
@@ -470,6 +480,75 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         // with a settle after each phase, then after closing it.
         log!("memory: window open {:.1} MB", crate::bench::footprint_now_mb());
         probe_step(mtm, 0);
+    }
+
+    /// Development aid (`ONECURSOR_DRAGTEST=/dir`): drag the first device with real
+    /// mouse events to the left edge and back, rendering each stage.
+    fn drag_test(mtm: MainThreadMarker, dir: String, step: usize) {
+        let Some(id) = with_app(|a| a.settings.devices.first().map(|d| d.id)).flatten() else { return };
+        let shot = |name: &str| {
+            let path = format!("{dir}/{name}.png");
+            let ok = WINDOW.with(|w| w.borrow().as_ref().is_some_and(|win| win.debug_snapshot(&path, None)));
+            log!("dragtest {name}: {}", if ok { "ok" } else { "FAILED" });
+        };
+        let win = |f: &dyn Fn(&ArrangeWindow)| WINDOW.with(|w| w.borrow().as_ref().map(f));
+        let next = move |dt: f64, dir: String| runloop::after(dt, move || drag_test(mtm, dir, step + 1));
+        let desk = cursor::displays().into_iter().reduce(|a, b| {
+            let x0 = a.x.min(b.x);
+            let y0 = a.y.min(b.y);
+            Rect::new(x0, y0, (a.x + a.w).max(b.x + b.w) - x0, (a.y + a.h).max(b.y + b.h) - y0)
+        });
+        let Some(desk) = desk else { return };
+        let mid_y = desk.y + desk.h / 2.0;
+        match step {
+            0 => {
+                open_window(mtm, Some(Page::Arrange));
+                with_app(|a| a.ui_selected = None);
+                open_window(mtm, Some(Page::Arrange));
+                return next(0.5, dir);
+            }
+            1 => shot("a-before"),
+            2 => {
+                let c = WINDOW.with(|w| w.borrow().as_ref().and_then(|win| win.debug_tile_centre(id)));
+                let Some(c) = c else { return };
+                win(&|w| w.debug_mouse(0, c));
+                // Drag in 12 steps to just left of the desktop.
+                for k in 1..=12 {
+                    let f = k as f64 / 12.0;
+                    let p = (c.0 + (desk.x - 350.0 - c.0) * f, c.1 + (mid_y - c.1) * f);
+                    win(&|w| w.debug_mouse(1, p));
+                }
+                return next(0.2, dir);
+            }
+            3 => shot("b-mid-drag"),
+            4 => {
+                win(&|w| w.debug_mouse(2, (desk.x - 350.0, mid_y)));
+                return next(0.5, dir);
+            }
+            5 => {
+                let ghost = WINDOW.with(|w| w.borrow().as_ref().is_some_and(ArrangeWindow::debug_ghost_visible));
+                log!("dragtest dragged copy after drop: {}", if ghost { "STILL VISIBLE (bug)" } else { "hidden" });
+                shot("c-after-drop-left");
+            }
+            6 => {
+                let c = WINDOW.with(|w| w.borrow().as_ref().and_then(|win| win.debug_tile_centre(id)));
+                let Some(c) = c else { return };
+                win(&|w| w.debug_mouse(0, c));
+                for k in 1..=12 {
+                    let f = k as f64 / 12.0;
+                    let p = (c.0 + (desk.x + desk.w + 350.0 - c.0) * f, c.1 + (mid_y - c.1) * f);
+                    win(&|w| w.debug_mouse(1, p));
+                }
+                win(&|w| w.debug_mouse(2, (desk.x + desk.w + 350.0, mid_y)));
+                return next(0.5, dir);
+            }
+            7 => {
+                shot("d-after-drop-right");
+                return;
+            }
+            _ => return,
+        }
+        next(0.2, dir);
     }
 
     /// One frame of the memory probe; phases run back to back.
@@ -561,37 +640,6 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         }
     }
 
-    fn prompt_new_device(mtm: MainThreadMarker, id: TargetId) {
-        let kinds: Vec<&str> = DeviceKind::ALL.iter().map(|k| k.label()).collect();
-        let known = with_app(|a| a.settings.devices.iter().filter(|d| d.id != id).map(|d| d.name.clone()).collect::<Vec<_>>())
-            .unwrap_or_default();
-        let others = if known.is_empty() { String::new() } else { format!("\n\nAlready set up: {}.", known.join(", ")) };
-        let k = ui::ask(
-            mtm,
-            "A device connected to oneCursor for the first time",
-            &format!(
-                "Bluetooth doesn't tell oneCursor the device's name. It is the device that just paired — \
-                 or one that was paired before and reconnected (its Bluetooth settings show “oneCursor — Connected”).\n\n\
-                 What kind of device is it? You can change this later from the oneCursor menu-bar icon.{others}"
-            ),
-            &kinds,
-        );
-        let edges: Vec<&str> = EDGES.iter().map(|e| e.label()).collect();
-        let e = ui::ask(
-            mtm,
-            "Where is it?",
-            "Which edge of this screen should lead to it?\nPush the pointer past that edge to start controlling it.",
-            &edges,
-        );
-        let kind = DeviceKind::ALL[k.min(DeviceKind::ALL.len() - 1)];
-        let edge = EDGES[e.min(EDGES.len() - 1)];
-        let tip = with_app(|a| a.configure_new_device(id, kind, edge)).flatten();
-        if let Some((title, msg)) = tip {
-            ui::info(mtm, &title, &msg);
-        }
-        with_app(|a| a.prompt_open = false);
-    }
-
     fn demo_script(start: f64, has_mouse: bool, text: &str) -> VecDeque<(f64, Command)> {
         let mut v = VecDeque::new();
         let mut t = start;
@@ -648,7 +696,23 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         }
 
         fn sync_targets(&mut self) {
-            let targets = self.settings.targets();
+            // The report layout each phone gets at its next connection.
+            let layouts = self
+                .settings
+                .devices
+                .iter()
+                .map(|d| (d.peer.clone(), if d.is_ios() { Topology::CompositeAbsolute } else { Topology::Composite }))
+                .collect();
+            self.periph.set_layouts(layouts);
+            let mut targets = self.settings.targets();
+            // A phone drives the pointer it was actually given: an iPhone that connected
+            // while unidentified has the plain layout until it reconnects.
+            for t in targets.iter_mut() {
+                let peer = self.settings.by_id(t.id).map(|d| d.peer.clone()).unwrap_or_default();
+                if matches!(t.mode, oc_engine::TargetMode::Absolute { .. }) && self.periph.served_layout(&peer) == Some(Topology::Composite) {
+                    t.mode = oc_engine::TargetMode::Relative;
+                }
+            }
             self.run_engine(|e, now, out| e.set_targets(now, targets, out));
             let ids: Vec<TargetId> = self.settings.devices.iter().map(|d| d.id).collect();
             self.scheds.retain(|id, _| *id == BROADCAST || ids.contains(id));
@@ -682,6 +746,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     self.reschedule();
                     return;
                 }
+                PeripheralEvent::LayoutServed { .. } => {}
                 PeripheralEvent::Read { characteristic, offset } => {
                     log!("host read {characteristic} (offset {offset})");
                 }
@@ -709,17 +774,85 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             }
             match ev {
                 PeripheralEvent::Subscribed { central, .. } => {
-                    if self.mode == Mode::App && self.settings.by_peer(&central).is_none() {
-                        let id = self.settings.register(&central);
-                        log!("new device {} registered as #{id}", short(&central));
-                        self.save();
-                        self.sync_targets();
-                        self.prompts.push_back(id);
+                    self.adopt(&central);
+                    self.update_link_for(&central);
+                }
+                PeripheralEvent::Unsubscribed { central, .. } => {
+                    if !self.periph.is_ready_for(&central) {
+                        self.forgotten_live.remove(&central);
                     }
                     self.update_link_for(&central);
                 }
-                PeripheralEvent::Unsubscribed { central, .. } => self.update_link_for(&central),
+                PeripheralEvent::LayoutServed { central, topology } => {
+                    let who = self.settings.by_peer(&central).map(|d| d.name.clone()).unwrap_or_else(|| format!("host {}", short(&central)));
+                    log!("{who} reads the report layout: given {topology:?}");
+                    if self.mode == Mode::App {
+                        self.sync_targets();
+                    }
+                }
                 _ => {}
+            }
+        }
+
+        /// A host that subscribed: register it if it's new (unless forgotten while still
+        /// connected), and show it in the window to set up.
+        fn adopt(&mut self, peer: &str) {
+            if self.mode != Mode::App || self.settings.by_peer(peer).is_some() || self.forgotten_live.contains(peer) {
+                return;
+            }
+            let id = self.settings.register(peer);
+            log!("new device {} registered as #{id}; opening the window to set it up", short(peer));
+            self.identify(id);
+            self.save();
+            self.sync_targets();
+            self.prompts.push_back(id);
+        }
+
+        /// Name a device from macOS's own record of it ("mahendra's iPhone"); its kind
+        /// follows when the name says iPhone/iPad. Other kinds are left for the user.
+        fn identify(&mut self, id: TargetId) {
+            use oc_macos::paired::{guess, Guess};
+            let Some(d) = self.settings.by_id(id) else { return };
+            let (peer, kind) = (d.peer.clone(), d.kind);
+            let classic = peer.strip_prefix(oc_macos::classic::PREFIX);
+            let name = match classic {
+                Some(addr) => oc_macos::classic::ClassicHid::name_of(addr),
+                None => self.names.name_of(&peer),
+            };
+            let Some(name) = name else { return };
+            let new_kind = match (kind, guess(&name)) {
+                // Classic HID hosts are Android (iPhone/iPad use Bluetooth LE).
+                (DeviceKind::Unknown, _) if classic.is_some() => DeviceKind::Android,
+                (DeviceKind::Unknown, Guess::Iphone) => DeviceKind::Iphone,
+                (DeviceKind::Unknown, Guess::Ipad) => DeviceKind::Ipad,
+                (k, _) => k,
+            };
+            self.settings.identify(id, &name, new_kind, &peer);
+            log!("#{id} ({}) is \"{name}\" per macOS; type {}", short(&peer), new_kind.label());
+            self.save();
+            self.sync_targets();
+        }
+
+        /// Start oneCursor afresh. macOS sometimes keeps a phone listed as connected
+        /// after it has gone (unpaired, out of range); while it does, that phone can't
+        /// pair again, and only a new process clears it. Devices still paired reconnect
+        /// within a couple of seconds, as at any launch.
+        fn reset_bluetooth(&mut self, why: &str) {
+            let app = std::env::current_exe().ok().and_then(|exe| {
+                exe.ancestors().nth(3).filter(|p| p.extension().is_some_and(|e| e == "app")).map(|p| p.to_path_buf())
+            });
+            match app {
+                Some(app) => {
+                    log!("restarting oneCursor ({why}) so Bluetooth starts fresh; paired devices will reconnect");
+                    // Reopen once this copy has quit (the single-instance lock is free by then).
+                    let _ = std::process::Command::new("/bin/sh")
+                        .arg("-c")
+                        .arg("sleep 1.2; /usr/bin/open \"$0\"")
+                        .arg(&app)
+                        .spawn();
+                    self.begin_shutdown("restart for a fresh Bluetooth session");
+                }
+                None => log!("can't restart ({why}): not running from an app bundle"),
             }
         }
 
@@ -757,30 +890,6 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             log!("{} {}", self.name_of(id), if r { "connected — ready" } else { "disconnected" });
             self.run_engine(|e, now, out| e.set_link(now, id, r, out));
             self.update_icon();
-        }
-
-        fn configure_new_device(&mut self, id: TargetId, kind: DeviceKind, edge: Edge) -> Option<(String, String)> {
-            self.settings.set_kind(id, kind);
-            self.settings.set_edge(id, edge);
-            self.save();
-            self.sync_targets();
-            let name = self.name_of(id);
-            log!("{name}: {} on the {} edge", kind.label(), edge.label());
-            let side = edge.label().to_lowercase();
-            let tip = match kind {
-                DeviceKind::Iphone => format!(
-                    "Push the pointer past the {side} edge of this screen to control your iPhone.\n\n\
-                     The pointer appears only with Settings › Accessibility › Touch › AssistiveTouch turned on."
-                ),
-                DeviceKind::AndroidTv => format!(
-                    "Push past the {side} edge to control the TV.\n\n\
-                     Right-click = Back, middle-click = Home, media keys work.\n\
-                     If the TV shows no pointer, switch to “Remote-style (D-pad)” in the menu: then the mouse moves the selection, \
-                     click selects, and a quick flick toward this screen comes back."
-                ),
-                _ => format!("Push the pointer past the {side} edge of this screen to control {name}."),
-            };
-            Some((format!("{name} is set up"), tip))
         }
 
         fn apply(&mut self, cmds: &mut Vec<Command>) {
@@ -1173,9 +1282,12 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     name: d.name.clone(),
                     kind: d.kind.label().to_string(),
                     shape: match d.kind {
+                        DeviceKind::Iphone => Shape::Phone,
+                        DeviceKind::Android => Shape::AndroidPhone,
                         DeviceKind::Ipad => Shape::Tablet,
+                        DeviceKind::AndroidTablet => Shape::AndroidTablet,
                         DeviceKind::AndroidTv | DeviceKind::Computer => Shape::Screen,
-                        _ => Shape::Phone,
+                        DeviceKind::Unknown => Shape::Unknown,
                     },
                     landscape: d.landscape,
                     edge: d.edge.side(),
@@ -1185,8 +1297,35 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     connected: self.engine.is_linked(d.id),
                     active: active == Some(d.id),
                 })
-                .collect();
-            let selected = self.ui_selected.filter(|id| self.settings.by_id(*id).is_some());
+                .collect::<Vec<Tile>>();
+            let mut tiles = tiles;
+            if std::env::var("ONECURSOR_SHAPES").is_ok() {
+                // Development aid: one sample of each frame, drawn only (never saved).
+                let sample = |id: u32, name: &str, kind: &str, shape: Shape, edge: oc_engine::Side, span: (f64, f64), landscape: bool| Tile {
+                    id,
+                    name: name.into(),
+                    kind: kind.into(),
+                    shape,
+                    landscape,
+                    edge,
+                    span,
+                    parent: None,
+                    chainable: false,
+                    connected: true,
+                    active: false,
+                };
+                use oc_engine::Side::{Bottom, Top};
+                tiles.push(sample(901, "Pixel", "Android phone", Shape::AndroidPhone, Top, (0.0, 1.0 / 3.0), false));
+                tiles.push(sample(902, "iPad", "iPad", Shape::Tablet, Top, (1.0 / 3.0, 2.0 / 3.0), true));
+                tiles.push(sample(903, "Galaxy Tab", "Android tablet", Shape::AndroidTablet, Top, (2.0 / 3.0, 1.0), true));
+                tiles.push(sample(904, "TV", "TV", Shape::Screen, Bottom, (0.0, 0.5), false));
+                tiles.push(sample(905, "Pixel", "Android phone", Shape::AndroidPhone, Bottom, (0.5, 1.0), true));
+            }
+            // Nothing chosen: show a device still waiting to be set up, if any.
+            let selected = self
+                .ui_selected
+                .filter(|id| self.settings.by_id(*id).is_some())
+                .or_else(|| self.settings.devices.iter().find(|d| d.kind == DeviceKind::Unknown).map(|d| d.id));
             Model {
                 page: self.ui_page,
                 tiles,
@@ -1237,6 +1376,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                             self.ui_selected = None;
                             return self.on_form(t, v);
                         }
+                        A_RESET_BT => self.reset_bluetooth("asked from the window"),
                         _ => return self.on_form(t, v),
                     }
                 }
@@ -1286,15 +1426,19 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             let candidates = self.settings.attach_candidates(d.id);
             let mut beside = vec!["This Mac".to_string()];
             beside.extend(candidates.iter().filter_map(|c| self.settings.by_id(*c)).map(|p| p.name.clone()));
-            let mut input = vec![
-                Field::new(
-                    "Type",
-                    vec![Ctl::Select {
-                        items: DeviceKind::ALL.iter().map(|k| k.label().to_string()).collect(),
-                        selected: DeviceKind::ALL.iter().position(|k| *k == d.kind).unwrap_or(0),
-                        tag: tag(A_KIND, d.id, 0),
-                    }],
-                ),
+            let unknown = d.kind == DeviceKind::Unknown;
+            let kind_select = Ctl::Select {
+                items: DeviceKind::ALL.iter().map(|k| k.label().to_string()).collect(),
+                // Not set yet: the selector reads "Choose…".
+                selected: DeviceKind::ALL.iter().position(|k| *k == d.kind).unwrap_or(usize::MAX),
+                tag: tag(A_KIND, d.id, 0),
+            };
+            let mut input = Vec::new();
+            // A new device chooses its type at the top instead.
+            if !unknown {
+                input.push(Field::new("Type", vec![kind_select]));
+            }
+            input.extend([
                 Field::new(
                     "Speed",
                     vec![Ctl::Select {
@@ -1304,8 +1448,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     }],
                 ),
                 Field::new("Reverse scroll", vec![Ctl::Switch { on: d.invert_scroll, tag: tag(A_SCROLL, d.id, 0), locked: false }]),
-            ];
-            if d.is_ios() {
+            ]);
+            if d.is_ios() || d.kind == DeviceKind::AndroidTablet {
                 input.push(Field::new("Landscape", vec![Ctl::Switch { on: d.landscape, tag: tag(A_LANDSCAPE, d.id, 0), locked: false }]));
             }
             if d.kind == DeviceKind::AndroidTv {
@@ -1318,8 +1462,29 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     }],
                 ));
             }
-            vec![
-                Block::Title { text: d.name.clone(), sub: format!("{} · {state}{shortcut}", d.kind.label()), dot: Some(self.color_of(d.id)) },
+            let mut v = Vec::new();
+            if unknown {
+                v.push(Block::Title { text: "New device".into(), sub: format!("{state}{shortcut}"), dot: Some(self.color_of(d.id)) });
+                v.push(Block::Note(
+                    "Bluetooth doesn't say what it is. Choose its type, then drag it to the edge of your screen it really sits beside.".into(),
+                ));
+                v.push(Block::Group(vec![Field::new(
+                    "This is",
+                    vec![Ctl::Select {
+                        items: DeviceKind::ALL.iter().map(|k| k.label().to_string()).collect(),
+                        selected: usize::MAX,
+                        tag: tag(A_KIND, d.id, 0),
+                    }],
+                )]));
+            } else {
+                v.push(Block::Title { text: d.name.clone(), sub: format!("{} · {state}{shortcut}", d.kind.label()), dot: Some(self.color_of(d.id)) });
+            }
+            let tip = match d.kind {
+                DeviceKind::Iphone => Some("The pointer shows on iPhone only with Settings › Accessibility › Touch › AssistiveTouch turned on."),
+                DeviceKind::AndroidTv => Some("Right-click is Back, middle-click is Home. If the TV shows no pointer, choose D-pad above."),
+                _ => None,
+            };
+            v.extend([
                 Block::Heading("Placement".into()),
                 Block::Group(vec![
                     Field::new(
@@ -1349,11 +1514,15 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 ]),
                 Block::Heading("Input".into()),
                 Block::Group(input),
-                Block::Buttons(vec![
-                    Ctl::Button { title: "Control now".into(), tag: tag(A_CONTROL, d.id, 0), look: BtnLook::Normal },
-                    Ctl::Button { title: "Forget…".into(), tag: tag(A_FORGET, d.id, 0), look: BtnLook::Danger },
-                ]),
-            ]
+            ]);
+            if let Some(t) = tip {
+                v.push(Block::Note(t.into()));
+            }
+            v.push(Block::Buttons(vec![
+                Ctl::Button { title: "Control now".into(), tag: tag(A_CONTROL, d.id, 0), look: BtnLook::Normal },
+                Ctl::Button { title: "Forget…".into(), tag: tag(A_FORGET, d.id, 0), look: BtnLook::Danger },
+            ]));
+            v
         }
 
         fn devices_blocks(&self) -> Vec<Block> {
@@ -1380,6 +1549,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                         .collect(),
                 ));
             }
+            v.push(Block::Note(
+                "Forgetting a device here doesn't unpair it. If it reconnects it shows up again; to remove it for good, also forget your Mac in the device's Bluetooth settings.".into(),
+            ));
             v.push(Block::Heading("Pair a new device".into()));
             v.push(Block::Steps(vec![
                 ("Open Bluetooth on the device".into(), "iPhone/iPad: Settings › Bluetooth. Android: Connected devices › Pair new device.".into()),
@@ -1499,6 +1671,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     Field::new("Pause oneCursor", vec![Ctl::Switch { on: self.settings.paused, tag: tag(A_PAUSE, 0, 0), locked: false }])
                         .note("The pointer stays on this Mac until you turn this off"),
                     Field::new("How to add a device", vec![Ctl::Button { title: "Show".into(), tag: tag(A_HELP, 0, 0), look: BtnLook::Normal }]),
+                    Field::new("Reset connections", vec![Ctl::Button { title: "Reset".into(), tag: tag(A_RESET_BT, 0, 0), look: BtnLook::Normal }])
+                        .note("If a device paired but won't connect. oneCursor restarts; paired devices reconnect by themselves"),
                     Field::new("Diagnostics", vec![Ctl::Button { title: "Show".into(), tag: tag(A_DOCTOR, 0, 0), look: BtnLook::Normal }])
                         .note("Bluetooth, permissions, devices and latency"),
                     Field::new("Log", vec![Ctl::Button { title: "Open".into(), tag: tag(A_LOG, 0, 0), look: BtnLook::Normal }])
@@ -1548,11 +1722,13 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 }),
                 A_FORGET => {
                     let name = self.name_of(id);
+                    if let Some(peer) = self.settings.by_id(id).map(|d| d.peer.clone())
+                        && self.periph.is_ready_for(&peer)
+                    {
+                        self.forgotten_live.insert(peer);
+                    }
                     self.reconfigure(id, |s| s.forget(id));
-                    return Some(Deferred::Info(
-                        format!("{name} forgotten"),
-                        "To remove the Bluetooth pairing too, choose “Forget This Device” in the device's Bluetooth settings.".into(),
-                    ));
+                    log!("{name} forgotten (still paired at the Bluetooth level; it comes back if it reconnects)");
                 }
                 A_GLOW => {
                     self.settings.feedback.glow = !self.settings.feedback.glow;
@@ -1816,6 +1992,44 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 self.run_engine(|e, now, out| e.suspend(now, out));
             }
             self.sample_cpu(now);
+            // Devices still without a real name: ask macOS (Bluetooth may not have been up yet).
+            if now - self.names_at > 2000.0 {
+                self.names_at = now;
+                let linked = self.names.linked();
+                let summary = linked.iter().map(|(id, n)| format!("{} \"{n}\"", short(id))).collect::<Vec<_>>().join(", ");
+                if summary != self.linked_log {
+                    log!("Bluetooth LE links to this Mac: [{summary}]");
+                    self.linked_log = summary;
+                }
+                // Classic Bluetooth HID (Android): open channels to linked phones, reconnect known ones.
+                let known = self.settings.devices.iter().map(|d| d.peer.clone()).collect();
+                self.periph.classic_tick(known);
+                // Catch subscriptions macOS didn't announce (and ones it dropped silently).
+                let (came, went) = self.periph.resync();
+                for p in &came {
+                    log!("host {} is subscribed (macOS didn't announce it); picking it up", short(p));
+                    self.adopt(p);
+                    self.update_link_for(p);
+                }
+                for p in &went {
+                    log!("host {} is no longer subscribed", short(p));
+                    self.forgotten_live.remove(p);
+                    self.update_link_for(p);
+                }
+                let unnamed: Vec<TargetId> = self.settings.devices.iter().filter(|d| d.address.is_none()).map(|d| d.id).collect();
+                for id in unnamed {
+                    self.identify(id);
+                }
+
+            }
+            if now - self.sub_check.0 > 5000.0 {
+                self.sub_check.0 = now;
+                let snap = self.periph.subscription_report();
+                if snap != self.sub_check.1 {
+                    log!("subscriptions: {snap}");
+                    self.sub_check.1 = snap;
+                }
+            }
             if now - self.last_display_refresh > 2000.0 {
                 self.last_display_refresh = now;
                 self.engine.set_displays(cursor::displays());
@@ -1828,12 +2042,13 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 );
             }
             self.pump();
-            if !self.prompt_open
-                && let Some(id) = self.prompts.pop_front()
-                    && self.settings.by_id(id).is_some() {
-                        self.prompt_open = true;
-                        return Some(Deferred::PromptNewDevice(id));
-                    }
+            // A new device: show it in the window, selected, to say what it is and where.
+            if let Some(id) = self.prompts.pop_front()
+                && self.settings.by_id(id).is_some()
+            {
+                self.ui_selected = Some(id);
+                return Some(Deferred::OpenWindow(Page::Arrange));
+            }
             None
         }
     }
@@ -1950,6 +2165,15 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             PeripheralConfig { local_name: "oneCursor".into(), topology: o.layout, include_device_info: true, include_battery: true },
             dispatch_peripheral,
         );
+        log!("classic Bluetooth keyboard/mouse (Android): {}", if periph.classic_published() { "service published" } else { "service NOT published" });
+        // Each known phone's report layout, in place before any phone asks for it.
+        periph.set_layouts(
+            settings
+                .devices
+                .iter()
+                .map(|d| (d.peer.clone(), if d.is_ios() { Topology::CompositeAbsolute } else { Topology::Composite }))
+                .collect(),
+        );
         let mut engine = Engine::new(Config { push_threshold: o.threshold, ..Config::default() });
         engine.set_displays(cursor::displays());
         let mut out = vec![];
@@ -1984,7 +2208,11 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 log_path: log_path.clone(),
                 interval_ms: o.interval_ms,
                 prompts: VecDeque::new(),
-                prompt_open: false,
+                sub_check: (0.0, String::new()),
+                names: oc_macos::paired::Names::new(),
+                names_at: 0.0,
+                linked_log: String::new(),
+                forgotten_live: BTreeSet::new(),
                 demo: VecDeque::new(),
                 demo_due: None,
                 demo_repeat_ms: o.repeat_s * 1000.0,
@@ -2067,6 +2295,14 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 if !at_login && show && std::env::var("ONECURSOR_SNAPSHOT").is_err() {
                     // A beat later, once the app is fully up and can take focus.
                     runloop::after(0.15, move || open_window(mtm, Some(Page::Arrange)));
+                }
+                if std::env::var("ONECURSOR_BTRESET").is_ok() {
+                    runloop::after(4.0, || {
+                        with_app(|a| a.reset_bluetooth("test"));
+                    });
+                }
+                if let Ok(dir) = std::env::var("ONECURSOR_DRAGTEST") {
+                    runloop::after(1.0, move || drag_test(mtm, dir, 0));
                 }
                 if let Ok(path) = std::env::var("ONECURSOR_SNAPSHOT") {
                     runloop::after(1.0, move || debug_snapshots(mtm, &path));

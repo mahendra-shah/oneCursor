@@ -52,6 +52,8 @@ pub enum PeripheralEvent {
     Subscribed { central: String, characteristic: &'static str, max_update_len: usize },
     Unsubscribed { central: String, characteristic: &'static str },
     Read { characteristic: &'static str, offset: usize },
+    /// A host read the report map; it was given this layout (it uses it until it reconnects).
+    LayoutServed { central: String, topology: Topology },
     Write { characteristic: &'static str, value: Vec<u8> },
     ReadyToUpdate,
 }
@@ -66,6 +68,11 @@ pub enum SendResult {
 }
 
 type Callback = Rc<dyn Fn(PeripheralEvent)>;
+
+/// Layout for hosts the app hasn't identified: plain keyboard + relative mouse +
+/// media keys, which every OS understands. (An absolute pointer in the map makes
+/// Android treat the device as touch input and ignore mouse movement.)
+pub const DEFAULT_LAYOUT: Topology = Topology::Composite;
 
 struct Attr {
     name: &'static str,
@@ -83,6 +90,10 @@ pub struct State {
     adv_attempt: u8,
     subscribers: BTreeMap<&'static str, BTreeSet<String>>,
     centrals: BTreeMap<String, Retained<CBCentral>>,
+    /// Report layout per host, chosen by the app; hosts not listed get `default_layout`.
+    layouts: BTreeMap<String, Topology>,
+    /// Layout each host was actually given (what it decodes our reports with).
+    served: BTreeMap<String, Topology>,
     callback: Callback,
 }
 
@@ -217,10 +228,26 @@ define_class!(
         fn did_receive_read(&self, manager: &CBPeripheralManager, request: &CBATTRequest) {
             let ch = unsafe { request.characteristic() };
             let offset = unsafe { request.offset() };
+            let who = central_id(&*unsafe { request.central() });
+            let mut served = None;
             let (name, value) = {
-                let s = self.ivars().state.borrow();
+                let mut s = self.ivars().state.borrow_mut();
                 let name = s.attr_name(&ch);
-                (name, name.and_then(|n| s.attr(n)).map(|a| a.value.clone()))
+                let value = if name == Some("report_map") {
+                    // Each host gets the layout that suits it: iPhone/iPad the absolute
+                    // pointer, everything else plain keyboard + mouse.
+                    let topo = s.layouts.get(&who).copied().unwrap_or(DEFAULT_LAYOUT);
+                    let mut map = [0u8; MAX_REPORT_MAP];
+                    let n = topo.write_report_map(&mut map);
+                    if offset == 0 {
+                        s.served.insert(who.clone(), topo);
+                        served = Some(topo);
+                    }
+                    Some(map[..n].to_vec())
+                } else {
+                    name.and_then(|n| s.attr(n)).map(|a| a.value.clone())
+                };
+                (name, value)
             };
             let result = match value {
                 None => CBATTError::AttributeNotFound,
@@ -234,6 +261,9 @@ define_class!(
             unsafe { manager.respondToRequest_withResult(request, result) };
             if let Some(n) = name {
                 self.emit(PeripheralEvent::Read { characteristic: n, offset });
+            }
+            if let Some(topology) = served {
+                self.emit(PeripheralEvent::LayoutServed { central: who, topology });
             }
         }
 
@@ -308,6 +338,8 @@ impl Delegate {
             adv_attempt: 0,
             subscribers: BTreeMap::new(),
             centrals: BTreeMap::new(),
+            layouts: BTreeMap::new(),
+            served: BTreeMap::new(),
             callback,
         };
         let this = Self::alloc(mtm).set_ivars(Ivars { state: RefCell::new(state) });
@@ -476,13 +508,24 @@ pub struct HidPeripheral {
     manager: Retained<CBPeripheralManager>,
     has_mouse: bool,
     topology: Topology,
+    classic: crate::classic::ClassicHid,
 }
 
 impl HidPeripheral {
     pub fn new(mtm: MainThreadMarker, cfg: PeripheralConfig, on_event: impl Fn(PeripheralEvent) + 'static) -> Self {
         let has_mouse = cfg.topology.has_mouse();
         let topology = cfg.topology;
-        let delegate = Delegate::new(mtm, cfg, Rc::new(on_event));
+        let callback: Callback = Rc::new(on_event);
+        let delegate = Delegate::new(mtm, cfg, callback.clone());
+        // Classic Bluetooth HID for hosts (most Android phones) that pair over classic.
+        let cb = callback.clone();
+        let classic = crate::classic::ClassicHid::new(mtm, move |e| {
+            let central = |a: &str| format!("{}{a}", crate::classic::PREFIX);
+            cb(match e {
+                crate::classic::ClassicEvent::Up(a) => PeripheralEvent::Subscribed { central: central(&a), characteristic: "keyboard_input", max_update_len: 0 },
+                crate::classic::ClassicEvent::Down(a) => PeripheralEvent::Unsubscribed { central: central(&a), characteristic: "keyboard_input" },
+            })
+        });
         let manager = unsafe {
             CBPeripheralManager::initWithDelegate_queue(
                 CBPeripheralManager::alloc(),
@@ -490,7 +533,7 @@ impl HidPeripheral {
                 None, // main queue
             )
         };
-        Self { delegate, manager, has_mouse, topology }
+        Self { delegate, manager, has_mouse, topology, classic }
     }
 
     fn characteristic_for(id: ReportId) -> &'static str {
@@ -504,9 +547,16 @@ impl HidPeripheral {
 
     /// Send a report to one device (`peer` = central id), or to every subscriber (`None`).
     pub fn send(&self, report: &Report, peer: Option<&str>) -> SendResult {
+        if let Some(addr) = peer.and_then(|p| p.strip_prefix(crate::classic::PREFIX)) {
+            return if self.classic.send(addr, report) { SendResult::Sent } else { SendResult::NotSubscribed };
+        }
         let name = Self::characteristic_for(report.id());
         let mut buf = [0u8; 8];
-        let bytes = report.encode_for(self.topology, &mut buf).to_vec();
+        // Encode the way this host was told to decode (its served layout).
+        let topo = peer
+            .and_then(|p| self.delegate.ivars().state.borrow().served.get(p).copied())
+            .unwrap_or(self.topology);
+        let bytes = report.encode_for(topo, &mut buf).to_vec();
         let (ch, central) = {
             let mut s = self.delegate.ivars().state.borrow_mut();
             let subscribed = match peer {
@@ -548,7 +598,71 @@ impl HidPeripheral {
     }
 
     /// Ready for input forwarding to one device.
+    /// Make oneCursor's subscriber lists match CoreBluetooth's. macOS doesn't always
+    /// announce a subscription (after a re-pair it may consider the old one still
+    /// current), so the delegate events alone can miss a device until the next launch.
+    /// Returns hosts that appeared and hosts that went, by id.
+    pub fn resync(&self) -> (Vec<String>, Vec<String>) {
+        let mut s = self.delegate.ivars().state.borrow_mut();
+        let before: BTreeSet<String> = s.subscribers.values().flatten().cloned().collect();
+        let mut fresh: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+        let mut centrals = Vec::new();
+        for a in &s.attrs {
+            let Some(list) = (unsafe { a.ch.subscribedCentrals() }) else { continue };
+            for c in list.iter() {
+                let id = central_id(&c);
+                fresh.entry(a.name).or_default().insert(id.clone());
+                centrals.push((id, c.clone()));
+            }
+        }
+        for (id, c) in centrals {
+            s.centrals.entry(id).or_insert(c);
+        }
+        s.subscribers = fresh;
+        let after: BTreeSet<String> = s.subscribers.values().flatten().cloned().collect();
+        (after.difference(&before).cloned().collect(), before.difference(&after).cloned().collect())
+    }
+
+    /// Diagnostics: who oneCursor thinks is subscribed to the keyboard report, next
+    /// to who CoreBluetooth says is ("ours" vs "cb"). They should always match.
+    pub fn subscription_report(&self) -> String {
+        let s = self.delegate.ivars().state.borrow();
+        let ours: Vec<String> = s.subscribers.get("keyboard_input").map(|set| set.iter().map(|p| p[..8.min(p.len())].to_string()).collect()).unwrap_or_default();
+        let cb: Vec<String> = s
+            .attr("keyboard_input")
+            .and_then(|a| unsafe { a.ch.subscribedCentrals() })
+            .map(|list| list.iter().map(|c| central_id(&c)[..8].to_string()).collect())
+            .unwrap_or_default();
+        format!("ours [{}] · cb [{}]", ours.join(" "), cb.join(" "))
+    }
+
+    /// Which layout to give each host when it next reads the report map.
+    pub fn set_layouts(&self, layouts: BTreeMap<String, Topology>) {
+        self.delegate.ivars().state.borrow_mut().layouts = layouts;
+    }
+
+    /// The layout this host was given at its last connection, if it has read one.
+    pub fn served_layout(&self, peer: &str) -> Option<Topology> {
+        if peer.starts_with(crate::classic::PREFIX) {
+            return Some(Topology::Composite);
+        }
+        self.delegate.ivars().state.borrow().served.get(peer).copied()
+    }
+
+    /// Keep classic HID links going (see `classic`); `known` = registered classic peers.
+    pub fn classic_tick(&self, known: std::collections::BTreeSet<String>) {
+        self.classic.set_known(known.iter().filter_map(|p| p.strip_prefix(crate::classic::PREFIX)).map(str::to_string).collect());
+        self.classic.tick();
+    }
+
+    pub fn classic_published(&self) -> bool {
+        self.classic.published()
+    }
+
     pub fn is_ready_for(&self, peer: &str) -> bool {
+        if let Some(addr) = peer.strip_prefix(crate::classic::PREFIX) {
+            return self.classic.is_ready(addr);
+        }
         self.subscribed_by("keyboard_input", Some(peer)) || (self.has_mouse && self.subscribed_by("mouse_input", Some(peer)))
     }
 

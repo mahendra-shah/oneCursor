@@ -614,7 +614,7 @@ fn paint_ctl(c: &Ctl, x: f64, cy: f64, hits: &mut Vec<Hit>, press: Option<usize>
             let p = rounded(r, 5.0);
             fill_path(&p, CTL, 1.0);
             stroke_path(&p, CTL_LINE, 1.0, 1.0);
-            let label = items.get(*selected).map(String::as_str).unwrap_or("");
+            let label = items.get(*selected).map(String::as_str).unwrap_or("Choose…");
             text(label, x + 10.0, cy - 7.5, &sans(12.0, false), TEXT, 1.0, w - 34.0);
             // Chevron.
             let (vx, vy) = (x + w - 15.0, cy - 2.0);

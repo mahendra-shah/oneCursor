@@ -286,7 +286,7 @@ nav .links+.btn{margin-left:0}
     <div class="label">03 &nbsp;Features</div>
     <h2>The details that make it feel like one machine.</h2>
     <div class="grid">
-      <div class="feat"><span class="label">Devices</span><h3>iPhone, iPad and Android</h3><p>On iPhone and iPad the pointer lands exactly where you crossed, at the same height. Android gets a normal relative mouse. Pair as many as you like.</p></div>
+      <div class="feat"><span class="label">Devices</span><h3>iPhone, iPad and Android</h3><p>On iPhone and iPad the pointer lands exactly where you crossed, at the same height. Android connects as a classic Bluetooth keyboard and mouse, which every Android supports. Pair as many as you like.</p></div>
       <div class="feat"><span class="label">Keyboard</span><h3>Your real keyboard, all of it</h3><p>Shortcuts, arrows, media keys and caps lock. <kbd>⌃⌥1</kbd>–<kbd>9</kbd> jumps straight to a device and <kbd>⌃⌥W</kbd> toggles the last one, no edge needed.</p></div>
       <div class="feat"><span class="label">Safety</span><h3>Never a stuck key</h3><p>Every key and button held on a device is released the moment control comes back, and on sleep, disconnect, Bluetooth reset and quit. Checked against 4,000 random input sequences.</p></div>
       <div class="feat"><span class="label">Layout</span><h3>Share an edge, or chain devices</h3><p>A phone on the top half of an edge and a tablet on the bottom half. Or Mac → iPhone → iPad in one push, without stopping on the Mac.</p></div>
@@ -327,6 +327,7 @@ nav .links+.btn{margin-left:0}
       <details><summary>Why does macOS block the first launch?</summary><p>This build isn't notarized by Apple yet. Open System Settings › Privacy &amp; Security, scroll down and click Open Anyway next to the oneCursor message. You only do it once. The source is public if you'd rather build it yourself.</p></details>
       <details><summary>What permissions does it ask for, and why?</summary><p>Bluetooth, to appear as a keyboard and mouse. Accessibility, to move the pointer and hold it at the edge. Input Monitoring, to forward your keys and clicks to the device. Nothing is recorded or sent anywhere else.</p></details>
       <details><summary>Does it work with Android TV?</summary><p>Not from a Mac. Android TV's pairing screen only lists devices that announce themselves as keyboards at the Bluetooth hardware level, which macOS doesn't allow apps to do. A Linux version will handle it.</p></details>
+      <details><summary>Does it work with Android?</summary><p>Yes. Pair from the phone's Bluetooth settings; oneCursor shows up as a keyboard and mouse. Many Android phones talk to a Mac over classic Bluetooth, so oneCursor offers a classic keyboard/mouse for them and reconnects from the Mac when the phone comes back in range.</p></details>
       <details><summary>Windows or Linux?</summary><p>Planned. The core that decides when to cross and keeps keys from sticking doesn't depend on macOS, so other hosts reuse it.</p></details>
       <details><summary>Is it free?</summary><p>Yes. MIT licensed, source on GitHub.</p></details>
     </div>

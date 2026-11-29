@@ -134,6 +134,7 @@ target/release/onecursor --help               # all options
 ## Known limitations
 
 - **macOS host only for now.** Windows and Linux backends are next.
+- **Android uses classic Bluetooth.** Many Android phones pair with a Mac over classic Bluetooth and ignore Bluetooth LE keyboards, so oneCursor also offers a classic keyboard/mouse; it connects to the phone from the Mac. Nothing to install on the phone.
 - **Not notarized; Apple silicon only.** The downloadable build is signed ad hoc, so macOS asks you to allow it once (see *Installation*). Intel Macs can build from source.
 - **Android TV can't pair with a Mac host.** Its pairing screen lists only devices whose Bluetooth class is keyboard/mouse, which macOS can't present. A Linux host or a small USB bridge dongle will cover it (see the [matrix](docs/compat-matrix.md)).
 - **iPhone/iPad orientation** is a manual per-device setting. There is no rotation signal without an app on the device.
