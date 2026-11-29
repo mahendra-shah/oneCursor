@@ -70,9 +70,17 @@ When the pointer crosses a screen edge you've assigned to a device, your Mac's k
 
 ## Installation
 
+### Download
+
+1. Get `oneCursor-0.1.0-macOS-arm64.dmg` from [Releases](https://github.com/mahendra-shah/oneCursor/releases) (Apple silicon Macs).
+2. Open the DMG and drag **oneCursor** onto **Applications**.
+3. Open oneCursor. The build isn't notarized by Apple yet, so macOS blocks the first launch: open *System Settings › Privacy & Security*, scroll down and click **Open Anyway** next to the oneCursor message, then confirm.
+
+### Build from source
+
 ```sh
-git clone <this repository>
-cd one-cursor
+git clone https://github.com/mahendra-shah/oneCursor.git
+cd oneCursor
 scripts/install-macos.sh
 ```
 
@@ -88,7 +96,7 @@ The script builds a release binary, bundles and signs `oneCursor.app`, installs 
    - **Android:** open *Settings › Connected devices › Pair new device*.
 3. **Place it.** oneCursor asks what kind of device it is and which edge of the screen it sits on. Push the pointer past that edge to start.
 
-You can change everything later from the menu bar icon › **Settings…**
+Open oneCursor again any time (Finder, Spotlight, or the menu bar icon › **Open oneCursor…**) to rearrange devices and change settings.
 
 ## Architecture
 
@@ -124,6 +132,7 @@ target/release/onecursor --help               # all options
 ## Known limitations
 
 - **macOS host only for now.** Windows and Linux backends are next.
+- **Not notarized; Apple silicon only.** The downloadable build is signed ad hoc, so macOS asks you to allow it once (see *Installation*). Intel Macs can build from source.
 - **Android TV can't pair with a Mac host.** Its pairing screen lists only devices whose Bluetooth class is keyboard/mouse, which macOS can't present. A Linux host or a small USB bridge dongle will cover it (see the [matrix](docs/compat-matrix.md)).
 - **iPhone/iPad orientation** is a manual per-device setting. There is no rotation signal without an app on the device.
 - **Trackpad gestures** are blocked rather than translated while on an iPhone. iOS has no gesture HID; iPad trackpad passthrough is planned.
