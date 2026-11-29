@@ -6,13 +6,16 @@
 #![cfg(target_os = "macos")]
 
 pub mod cursor;
+pub mod arrange;
 pub mod feedback;
-pub mod form;
 mod ffi;
 pub mod fx;
 pub mod login;
+pub mod logo;
+pub(crate) mod paint;
 pub mod peripheral;
 pub mod perms;
 pub mod runloop;
+pub mod sheet;
 pub mod tap;
 pub mod ui;

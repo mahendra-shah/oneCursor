@@ -146,3 +146,9 @@ pub fn after(delay_s: f64, f: impl FnOnce() + 'static) {
         CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
     }
 }
+
+/// Run `f` in its own autorelease pool, so temporary AppKit objects it creates are
+/// freed when it returns rather than at the end of the run-loop pass.
+pub fn pool<R>(f: impl FnOnce() -> R) -> R {
+    objc2::rc::autoreleasepool(|_| f())
+}

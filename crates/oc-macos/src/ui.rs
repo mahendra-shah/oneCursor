@@ -6,10 +6,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn, NSImage,
+    NSAlert, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSControlStateValueOff, NSControlStateValueOn,
     NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
 };
-use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSAppleEventManager, NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol,
+    NSProcessInfo, NSString,
+};
 
 /// One menu row.
 pub enum MenuEntry {
@@ -124,29 +127,113 @@ impl StatusMenu {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0); // NSVariableStatusItemLength
         item.setMenu(Some(&menu));
         let s = Self { mtm, item, _menu: menu, _controller: controller };
-        s.set_icon("cursorarrow.rays", "oneCursor");
+        s.set_status(crate::logo::Status::Idle, "oneCursor");
         s
     }
 
-    /// SF Symbol name for the status icon (falls back to a text glyph).
-    pub fn set_icon(&self, symbol: &str, tooltip: &str) {
+    /// The menu-bar icon: the oneCursor mark in the given state.
+    pub fn set_status(&self, state: crate::logo::Status, tooltip: &str) {
         let Some(button) = self.item.button(self.mtm) else { return };
-        match NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), Some(&ns(tooltip))) {
-            Some(img) => {
-                img.setTemplate(true);
-                button.setImage(Some(&img));
-            }
-            None => button.setTitle(&ns("⌖")),
-        }
+        button.setImage(Some(&crate::logo::status_image(state)));
         button.setToolTip(Some(&ns(tooltip)));
     }
 }
+
+/// Distributed notification a second launch posts to ask the running copy to show itself.
+const SHOW_NOTIFICATION: &str = "dev.onecursor.oneCursor.show";
+
+pub struct AppIvars {
+    on_launch: Box<dyn Fn(bool)>,
+    on_open: Box<dyn Fn()>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; no Drop impl.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OCAppDelegate"]
+    #[ivars = AppIvars]
+    pub struct AppDelegate;
+
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _n: &NSNotification) {
+            (self.ivars().on_launch)(launched_at_login());
+        }
+
+        /// Finder / Spotlight / Dock "open" on the app while it is already running.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+            (self.ivars().on_open)();
+            true
+        }
+    }
+
+    impl AppDelegate {
+        #[unsafe(method(showRequested:))]
+        fn show_requested(&self, _n: &NSNotification) {
+            (self.ivars().on_open)();
+        }
+    }
+);
 
 /// Run the app as a menu-bar accessory (no Dock icon) until `quit()`.
 pub fn run_application(mtm: MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.run();
+}
+
+/// Like `run_application`, plus: `on_launch(at_login)` runs once the app has
+/// finished launching, and `on_open` whenever the user opens the app again while it
+/// is running (double-click in Finder, Spotlight, `open`), or a second copy calls
+/// `ask_running_copy_to_show`.
+pub fn run_application_with_open(mtm: MainThreadMarker, on_launch: impl Fn(bool) + 'static, on_open: impl Fn() + 'static) {
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let delegate = AppDelegate::alloc(mtm).set_ivars(AppIvars { on_launch: Box::new(on_launch), on_open: Box::new(on_open) });
+    let delegate: Retained<AppDelegate> = unsafe { msg_send![super(delegate), init] };
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // SAFETY: the delegate outlives the run loop (dropped after `run` returns) and
+    // implements `showRequested:` taking one NSNotification.
+    unsafe {
+        NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &delegate,
+            sel!(showRequested:),
+            Some(&ns(SHOW_NOTIFICATION)),
+            None,
+        );
+    }
+    app.run();
+    drop(delegate); // the app holds its delegate weakly; keep it alive for the whole run
+}
+
+/// True when macOS started the app as a login item: the launch Apple event says so
+/// ('lgit'), or — for login items that don't mark it — the Mac booted moments ago.
+fn launched_at_login() -> bool {
+    const KEY_AE_PROP_DATA: u32 = u32::from_be_bytes(*b"prdt");
+    const LAUNCHED_AS_LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit");
+    let marked = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent().is_some_and(|e| {
+        let d: Option<Retained<objc2_foundation::NSAppleEventDescriptor>> =
+            unsafe { msg_send![&*e, paramDescriptorForKeyword: KEY_AE_PROP_DATA] };
+        d.is_some_and(|d| d.enumCodeValue() == LAUNCHED_AS_LOGIN_ITEM)
+    });
+    marked || (crate::login::state() != crate::login::LoginItem::Off && NSProcessInfo::processInfo().systemUptime() < 180.0)
+}
+
+/// Called by a second launch that is about to exit: the running copy shows its window.
+pub fn ask_running_copy_to_show() {
+    // SAFETY: a nil object and userInfo are allowed; the name is a valid NSString.
+    unsafe {
+        NSDistributedNotificationCenter::defaultCenter().postNotificationName_object_userInfo_deliverImmediately(
+            &ns(SHOW_NOTIFICATION),
+            None,
+            None,
+            true,
+        );
+    }
 }
 
 pub fn quit(mtm: MainThreadMarker) {

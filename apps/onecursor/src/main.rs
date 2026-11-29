@@ -71,7 +71,9 @@ mod mac {
     use oc_macos::perms;
     use oc_macos::runloop::{self, Timer};
     use oc_macos::tap::{EventTap, TapMessage};
-    use oc_macos::form::{Control, FormRow, FormWindow};
+    use oc_macos::arrange::{self, ArrangeWindow, Model, Page, Shape, Tile};
+    use oc_macos::logo;
+    use oc_macos::sheet::{Block, Ctl, Field, Look as BtnLook};
     use oc_macos::ui::{self, MenuEntry, StatusMenu};
     use objc2_foundation::MainThreadMarker;
     use std::cell::RefCell;
@@ -202,6 +204,16 @@ usage: onecursor [doctor|advertise|demo] [options]
     const A_SPAN: u32 = 34;
     /// Beside the Mac (0) or beside the n-th attach candidate (n + 1).
     const A_ATTACH: u32 = 35;
+    /// Open the oneCursor window on its Arrange page.
+    const A_OPEN: u32 = 36;
+    /// Select a device in the Arrange inspector.
+    const A_SELECT: u32 = 37;
+    /// Toggle "show this window at launch".
+    const A_SHOWWIN: u32 = 38;
+    /// Open a Privacy & Security pane: 0 Bluetooth, 1 Accessibility, 2 Input Monitoring.
+    const A_PRIVACY: u32 = 39;
+    /// Show a device on the Arrange page (from the Devices page).
+    const A_ARRANGE_DEV: u32 = 40;
     const SIZES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
     /// The seam starts glowing when the pointer is this close to a device edge.
     const PROXIMITY_PX: f64 = 110.0;
@@ -236,8 +248,27 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         PromptNewDevice(TargetId),
         Info(String, String),
         OpenLog,
-        OpenSettings,
+        OpenWindow(Page),
         Quit,
+    }
+
+    /// Measured resource use, shown on the General page.
+    #[derive(Default)]
+    struct Resources {
+        /// Physical footprint right after launch (MB).
+        launch_mb: f64,
+        /// CPU sampling window: (time ms, CPU seconds) at its start.
+        mark: Option<(f64, f64)>,
+        /// CPU over the last sample window (% of one core).
+        now: f64,
+        /// Smoothed CPU while idle in the menu bar (window closed, not controlling).
+        idle: Option<f64>,
+        /// CPU during the last session on a device.
+        controlling: Option<f64>,
+        /// Median pointer-to-radio latency of the last session (ms).
+        latency_p50: Option<f64>,
+        /// When the window last had a click or change (ms): such samples aren't idle.
+        ui_at: f64,
     }
 
     #[derive(Default)]
@@ -293,6 +324,12 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         shutdown_at: Option<f64>,
         last_display_refresh: f64,
         last_stats_log: f64,
+        bt_on: bool,
+        /// Resource readings for the General page and the sidebar meter.
+        res: Resources,
+        /// The oneCursor window's page and selected device.
+        ui_page: Page,
+        ui_selected: Option<TargetId>,
     }
 
     thread_local! {
@@ -300,7 +337,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         static DEFERRED: RefCell<VecDeque<PeripheralEvent>> = const { RefCell::new(VecDeque::new()) };
         static FLUSH: RefCell<Option<Timer>> = const { RefCell::new(None) };
         static MENU: RefCell<Option<StatusMenu>> = const { RefCell::new(None) };
-        static SETTINGS_WIN: RefCell<Option<FormWindow>> = const { RefCell::new(None) };
+        static WINDOW: RefCell<Option<ArrangeWindow>> = const { RefCell::new(None) };
     }
 
     fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -326,10 +363,10 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         });
     }
 
-    fn set_icon(symbol: &str, tooltip: &str) {
+    fn set_icon(state: logo::Status, tooltip: &str) {
         MENU.with(|m| {
             if let Some(m) = m.borrow().as_ref() {
-                m.set_icon(symbol, tooltip);
+                m.set_status(state, tooltip);
             }
         });
     }
@@ -355,7 +392,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         match d {
             Deferred::PromptNewDevice(id) => prompt_new_device(mtm, id),
             Deferred::Info(title, msg) => ui::info(mtm, &title, &msg),
-            Deferred::OpenSettings => open_settings(mtm),
+            Deferred::OpenWindow(p) => open_window(mtm, Some(p)),
             Deferred::OpenLog => {
                 let p = with_app(|a| a.log_path.clone()).unwrap_or_else(default_log_path);
                 let _ = std::process::Command::new("open").arg(p).spawn();
@@ -364,32 +401,161 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         }
     }
 
-    fn open_settings(mtm: MainThreadMarker) {
-        let Some(rows) = with_app(|a| a.settings_rows()) else { return };
-        SETTINGS_WIN.with(|w| {
+    /// Show the oneCursor window (created on first use), on `page` if given.
+    fn open_window(mtm: MainThreadMarker, page: Option<Page>) {
+        if let Some(p) = page {
+            with_app(|a| a.ui_page = p);
+        }
+        let Some(model) = with_app(|a| a.window_model()) else {
+            log!("open window: app busy, skipped");
+            return;
+        };
+        WINDOW.with(|w| {
             let mut w = w.borrow_mut();
-            let win = w.get_or_insert_with(|| {
-                FormWindow::new(mtm, "oneCursor Settings", move |t, v| {
-                    if let Some(Some(d)) = with_app(|a| a.on_form(t, v)) {
-                        run_deferred(mtm, d);
-                    }
-                    runloop::after(0.0, refresh_settings);
-                })
-            });
-            win.show(&rows);
+            let win = w.get_or_insert_with(|| ArrangeWindow::new(mtm, move |e| on_window_event(mtm, e)));
+            win.update(model);
+            win.show();
         });
     }
 
-    /// Re-render the Settings window from current state, if it is open.
-    fn refresh_settings() {
-        let visible = SETTINGS_WIN.with(|w| w.borrow().as_ref().is_some_and(FormWindow::is_visible));
+    fn on_window_event(mtm: MainThreadMarker, e: arrange::Event) {
+        if matches!(e, arrange::Event::Closed) {
+            // Free the window's views and buffers; it is rebuilt on the next open.
+            runloop::after(0.2, || {
+                runloop::pool(|| WINDOW.with(|w| drop(w.borrow_mut().take())));
+                log!("window closed and freed");
+            });
+            return;
+        }
+        if let Some(Some(d)) = with_app(|a| a.on_window(e)) {
+            run_deferred(mtm, d);
+        }
+        runloop::after(0.0, refresh_window);
+    }
+
+    /// Development aid (`ONECURSOR_SNAPSHOT=/dir`): write PNGs of the window's pages,
+    /// a selected device and a drag in progress.
+    fn debug_snapshots(mtm: MainThreadMarker, dir: &str) {
+        let first = with_app(|a| a.settings.devices.first().map(|d| d.id)).flatten();
+        let shot = |name: &str, drag: Option<(u32, f64, f64)>| {
+            if dir == "-" {
+                return; // memory probe only
+            }
+            let path = format!("{dir}/{name}.png");
+            let ok = WINDOW.with(|w| w.borrow().as_ref().is_some_and(|win| win.debug_snapshot(&path, drag)));
+            log!("snapshot {path}: {}", if ok { "ok" } else { "FAILED" });
+        };
+        log!("memory: before opening the window {:.1} MB", crate::bench::footprint_now_mb());
+        open_window(mtm, Some(Page::Arrange));
+        shot("1-arrange", None);
+        if let Some(id) = first {
+            with_app(|a| a.ui_selected = Some(id));
+            open_window(mtm, Some(Page::Arrange));
+            shot("2-selected", None);
+            let below = cursor::displays().iter().map(|r| r.y + r.h).fold(0.0, f64::max);
+            shot("3-drag-bottom", Some((id, 700.0, below + 420.0)));
+            shot("4-drag-left", Some((id, -520.0, 300.0)));
+            with_app(|a| a.ui_selected = None);
+        }
+        open_window(mtm, Some(Page::Devices));
+        shot("5-devices", None);
+        open_window(mtm, Some(Page::Feedback));
+        shot("6-feedback", None);
+        open_window(mtm, Some(Page::Shortcuts));
+        shot("7-shortcuts", None);
+        open_window(mtm, Some(Page::General));
+        shot("8-general", None);
+        open_window(mtm, Some(Page::Arrange));
+        // Memory: realistic use of the window at 60 frames/s through the run loop,
+        // with a settle after each phase, then after closing it.
+        log!("memory: window open {:.1} MB", crate::bench::footprint_now_mb());
+        probe_step(mtm, 0);
+    }
+
+    /// One frame of the memory probe; phases run back to back.
+    fn probe_step(mtm: MainThreadMarker, i: usize) {
+        const F: usize = 60; // frames per second
+        let mb = crate::bench::footprint_now_mb;
+        let first = with_app(|a| a.settings.devices.first().map(|d| d.id)).flatten();
+        let win = |f: &dyn Fn(&ArrangeWindow)| WINDOW.with(|w| w.borrow().as_ref().map(f));
+        let next = |dt: f64| runloop::after(dt, move || probe_step(mtm, i + 1));
+        match i {
+            // 30 page switches, 10 per second.
+            0..30 => {
+                runloop::pool(|| open_window(mtm, Some([Page::Arrange, Page::Feedback, Page::General][i % 3])));
+                return next(0.1);
+            }
+            30 => {
+                open_window(mtm, Some(Page::Arrange));
+                return next(1.0);
+            }
+            31 => {
+                log!("memory: after 30 page switches {:.1} MB", mb());
+                return next(8.0);
+            }
+            32 => {
+                log!("memory: 8 s later {:.1} MB", mb());
+                win(&|w| w.debug_maximise());
+                return next(1.0);
+            }
+            33 => log!("memory: maximised {:.1} MB", mb()),
+            // 4 s of mouse movement.
+            34..=272 => {
+                win(&|w| w.debug_hover(i));
+                return next(1.0 / F as f64);
+            }
+            273 => {
+                return next(1.0);
+            }
+            274 => log!("memory: after 4 s of hovering {:.1} MB", mb()),
+            // 3 s of dragging a device around.
+            275..=454 => {
+                if let Some(id) = first {
+                    win(&|w| w.debug_drag(id, Some(i)));
+                }
+                return next(1.0 / F as f64);
+            }
+            455 => {
+                if let Some(id) = first {
+                    win(&|w| w.debug_drag(id, None));
+                }
+                return next(1.0);
+            }
+            456 => log!("memory: after 3 s of dragging {:.1} MB", mb()),
+            457 => {
+                let r = WINDOW.with(|w| w.borrow().as_ref().map(ArrangeWindow::debug_perform_close));
+                log!("close button: {r:?}");
+                return next(3.0);
+            }
+            458 => {
+                log!("memory: 3 s after closing the window {:.1} MB", mb());
+                return;
+            }
+            _ => return,
+        }
+        next(0.0);
+    }
+
+    /// Update just the sidebar's live readout, if the window is open.
+    fn refresh_meter() {
+        let Some(meter) = with_app(|a| a.meter()) else { return };
+        WINDOW.with(|w| {
+            if let Some(win) = w.borrow().as_ref().filter(|w| w.is_visible()) {
+                win.update_meter(meter);
+            }
+        });
+    }
+
+    /// Re-render the window from current state, if it is open.
+    fn refresh_window() {
+        let visible = WINDOW.with(|w| w.borrow().as_ref().is_some_and(ArrangeWindow::is_visible));
         if !visible {
             return;
         }
-        if let Some(rows) = with_app(|a| a.settings_rows()) {
-            SETTINGS_WIN.with(|w| {
+        if let Some(model) = with_app(|a| a.window_model()) {
+            WINDOW.with(|w| {
                 if let Some(win) = w.borrow().as_ref() {
-                    win.render(&rows);
+                    win.update(model);
                 }
             });
         }
@@ -495,16 +661,16 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         }
 
         fn update_icon(&self) {
-            runloop::after(0.0, refresh_settings);
+            runloop::after(0.0, refresh_window);
             if self.mode != Mode::App {
                 return;
             }
             if self.settings.paused {
-                set_icon("pause.circle", "oneCursor — paused");
+                set_icon(logo::Status::Paused, "oneCursor — paused");
             } else if let Some(t) = self.engine.active_target() {
-                set_icon("cursorarrow.motionlines", &format!("oneCursor — controlling {}", self.name_of(t)));
+                set_icon(logo::Status::Controlling, &format!("oneCursor — controlling {}", self.name_of(t)));
             } else {
-                set_icon("cursorarrow.rays", &format!("oneCursor — {} connected", self.ready.len()));
+                set_icon(logo::Status::Idle, &format!("oneCursor — {} connected", self.ready.len()));
             }
         }
 
@@ -524,7 +690,11 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     log!("host wrote keyboard LEDs = {leds:#04x} (caps lock {})", if leds & 2 != 0 { "ON" } else { "off" });
                 }
                 PeripheralEvent::Write { characteristic, value } => log!("host wrote {characteristic} = {value:02x?}"),
-                PeripheralEvent::State(s) => log!("bluetooth: {s}"),
+                PeripheralEvent::State(s) => {
+                    log!("bluetooth: {s}");
+                    self.bt_on = *s == "poweredOn";
+                    self.update_icon();
+                }
                 PeripheralEvent::ServiceAdded { name, error: None } => log!("service added: {name} ✓"),
                 PeripheralEvent::ServiceAdded { name, error: Some(e) } => log!("service FAILED: {name}: {e}"),
                 PeripheralEvent::ServiceBuildFailed { name, reason } => log!("characteristic build FAILED: {name}: {reason}"),
@@ -636,6 +806,12 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                             if secs > 1.0 {
                                 self.last_latency = Some(self.latency_summary());
                                 let cpu = crate::bench::cpu_seconds() - cpu0;
+                                self.res.controlling = Some(100.0 * cpu / secs);
+                                if !self.lat_motion.is_empty() {
+                                    let mut v: Vec<f64> = self.lat_motion.iter().copied().collect();
+                                    v.sort_by(f64::total_cmp);
+                                    self.res.latency_p50 = Some(v[v.len() / 2]);
+                                }
                                 log!(
                                     "session: {secs:.1} s on device, CPU {:.1}% of one core, flush timer {:.0} wakeups/s, latency {}",
                                     100.0 * cpu / secs,
@@ -948,112 +1124,388 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             self.on_menu(tag(action, id, val))
         }
 
-        /// The Settings window, as data (rendered by `oc_macos::form`).
-        fn settings_rows(&self) -> Vec<FormRow> {
-            let mut rows = vec![FormRow::Heading("Devices".into())];
-            if self.settings.devices.is_empty() {
-                rows.push(FormRow::Note("No devices yet. Pair from the device's own Bluetooth settings (see “How to add a device”).".into()));
+        /// Sample CPU every 2 s: the sidebar's live figure, and the idle average
+        /// (menu bar only: window closed, not on a device).
+        fn sample_cpu(&mut self, now: f64) {
+            let cpu = crate::bench::cpu_seconds();
+            let Some((t0, c0)) = self.res.mark else {
+                self.res.mark = Some((now, cpu));
+                return;
+            };
+            if now - t0 < 2000.0 {
+                return;
             }
+            self.res.mark = Some((now, cpu));
+            let pct = 100.0 * (cpu - c0) / ((now - t0) / 1000.0);
+            self.res.now = pct;
+            let window_open = WINDOW.with(|w| w.try_borrow().ok().is_some_and(|w| w.as_ref().is_some_and(ArrangeWindow::is_visible)));
+            // Idle: not on a device, and the window (if open) untouched for this sample.
+            if !self.engine.is_remote() && now - self.res.ui_at > 2500.0 {
+                self.res.idle = Some(match self.res.idle {
+                    Some(v) => 0.8 * v + 0.2 * pct,
+                    None => pct,
+                });
+            }
+            if window_open {
+                runloop::after(0.0, refresh_meter);
+            }
+        }
+
+        fn meter(&self) -> arrange::Meter {
+            arrange::Meter {
+                bluetooth: self.bt_on,
+                connected: self.settings.devices.iter().filter(|d| self.engine.is_linked(d.id)).count(),
+                memory: format!("{:.1} MB", crate::bench::footprint_now_mb()),
+                cpu: format!("{:.1}%", self.res.now),
+            }
+        }
+
+        /// Everything the oneCursor window shows.
+        fn window_model(&self) -> Model {
             let active = self.engine.active_target();
-            for (n, d) in self.settings.devices.iter().enumerate() {
-                let linked = self.engine.is_linked(d.id);
-                let dot = if active == Some(d.id) { "▶︎" } else if linked { "●" } else { "○" };
-                let shortcut = if n < 9 { format!("  ⌃⌥{}", n + 1) } else { String::new() };
-                let mut row = vec![
-                    Control::Label { text: format!("{dot} {}{shortcut}", d.name), bold: true },
-                    Control::Popup {
+            let parents: BTreeMap<TargetId, Option<TargetId>> = self.settings.targets().iter().map(|t| (t.id, t.parent)).collect();
+            let tiles = self
+                .settings
+                .devices
+                .iter()
+                .map(|d| Tile {
+                    id: d.id,
+                    name: d.name.clone(),
+                    kind: d.kind.label().to_string(),
+                    shape: match d.kind {
+                        DeviceKind::Ipad => Shape::Tablet,
+                        DeviceKind::AndroidTv | DeviceKind::Computer => Shape::Screen,
+                        _ => Shape::Phone,
+                    },
+                    landscape: d.landscape,
+                    edge: d.edge.side(),
+                    span: (d.span[0], d.span[1]),
+                    parent: parents.get(&d.id).copied().flatten(),
+                    chainable: d.is_ios(),
+                    connected: self.engine.is_linked(d.id),
+                    active: active == Some(d.id),
+                })
+                .collect();
+            let selected = self.ui_selected.filter(|id| self.settings.by_id(*id).is_some());
+            Model {
+                page: self.ui_page,
+                tiles,
+                selected,
+                inspector: self.inspector_blocks(selected),
+                page_blocks: match self.ui_page {
+                    Page::Arrange => Vec::new(),
+                    Page::Devices => self.devices_blocks(),
+                    Page::Feedback => self.feedback_blocks(),
+                    Page::Shortcuts => self.shortcuts_blocks(),
+                    Page::General => self.general_blocks(),
+                },
+                meter: self.meter(),
+            }
+        }
+
+        fn on_window(&mut self, e: arrange::Event) -> Option<Deferred> {
+            self.res.ui_at = self.now();
+            match e {
+                arrange::Event::Select(id) => self.ui_selected = id,
+                arrange::Event::Page(p) => self.ui_page = p,
+                arrange::Event::Place { id, parent, edge, span } => {
+                    let edge = EDGES.into_iter().find(|e| e.side() == edge).unwrap_or(Edge::Right);
+                    let mut ok = false;
+                    self.reconfigure(id, |s| ok = s.place(id, parent, edge, [span.0, span.1]));
+                    let what = self.settings.by_id(id).map(|d| self.settings.placement_label(d)).unwrap_or_default();
+                    log!("arrange: {} → {}{}", self.name_of(id), what, if ok { "" } else { " (that spot is not allowed)" });
+                    self.update_icon();
+                }
+                arrange::Event::Form(t, v) => {
+                    let (action, id, val) = untag(t);
+                    match action {
+                        A_SELECT => self.ui_selected = Some(id),
+                        A_ARRANGE_DEV => {
+                            self.ui_selected = Some(id);
+                            self.ui_page = Page::Arrange;
+                        }
+                        A_SHOWWIN => {
+                            self.settings.show_window = !self.settings.show_window;
+                            self.save();
+                        }
+                        A_PRIVACY => {
+                            let pane = ["Privacy_Bluetooth", "Privacy_Accessibility", "Privacy_ListenEvent"][val.min(2)];
+                            let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+                            let _ = std::process::Command::new("open").arg(url).spawn();
+                        }
+                        A_FORGET => {
+                            self.ui_selected = None;
+                            return self.on_form(t, v);
+                        }
+                        _ => return self.on_form(t, v),
+                    }
+                }
+                arrange::Event::Closed => {}
+            }
+            None
+        }
+
+        fn color_of(&self, id: TargetId) -> u32 {
+            arrange::device_color(self.settings.devices.iter().position(|d| d.id == id).unwrap_or(0))
+        }
+
+        /// The Arrange inspector: the selected device, or this Mac.
+        fn inspector_blocks(&self, selected: Option<TargetId>) -> Vec<Block> {
+            let Some((n, d)) = selected.and_then(|id| self.settings.devices.iter().enumerate().find(|(_, d)| d.id == id)) else {
+                let displays = cursor::displays().len();
+                let count = self.settings.devices.len();
+                let mut v = vec![
+                    Block::Title {
+                        text: "This Mac".into(),
+                        sub: format!("{displays} display{} · {count} device{}", if displays == 1 { "" } else { "s" }, if count == 1 { "" } else { "s" }),
+                        dot: None,
+                    },
+                    Block::Heading("How it works".into()),
+                    Block::Note("Each device sits beside an edge of your desktop. Push the pointer through its coloured line to move onto it; push back to return.".into()),
+                    Block::Note("Drag a device to move it. Drop it where another device sits to share that edge, or beside an iPhone or iPad to chain it.".into()),
+                ];
+                if count > 0 {
+                    v.push(Block::Heading("Devices".into()));
+                    v.push(Block::Group(
+                        self.settings
+                            .devices
+                            .iter()
+                            .map(|d| {
+                                Field::new(d.name.clone(), vec![Ctl::Button { title: "Select".into(), tag: tag(A_SELECT, d.id, 0), look: BtnLook::Ghost }])
+                                    .note(self.settings.placement_label(d))
+                                    .dot(self.color_of(d.id))
+                            })
+                            .collect(),
+                    ));
+                }
+                return v;
+            };
+            let linked = self.engine.is_linked(d.id);
+            let state = if self.engine.active_target() == Some(d.id) { "controlling now" } else if linked { "connected" } else { "not connected" };
+            let shortcut = if n < 9 { format!(" · ⌃⌥{}", n + 1) } else { String::new() };
+            let candidates = self.settings.attach_candidates(d.id);
+            let mut beside = vec!["This Mac".to_string()];
+            beside.extend(candidates.iter().filter_map(|c| self.settings.by_id(*c)).map(|p| p.name.clone()));
+            let mut input = vec![
+                Field::new(
+                    "Type",
+                    vec![Ctl::Select {
                         items: DeviceKind::ALL.iter().map(|k| k.label().to_string()).collect(),
                         selected: DeviceKind::ALL.iter().position(|k| *k == d.kind).unwrap_or(0),
                         tag: tag(A_KIND, d.id, 0),
-                    },
-                    Control::Segmented {
-                        labels: EDGES.iter().map(|e| e.label().to_string()).collect(),
-                        selected: EDGES.iter().position(|e| *e == d.edge).unwrap_or(0),
-                        tag: tag(A_EDGE, d.id, 0),
-                    },
-                    Control::Popup {
-                        items: SPEEDS.iter().map(|s| format!("Speed {s}×")).collect(),
+                    }],
+                ),
+                Field::new(
+                    "Speed",
+                    vec![Ctl::Select {
+                        items: SPEEDS.iter().map(|s| format!("{s}×")).collect(),
                         selected: SPEEDS.iter().position(|s| (d.speed - s).abs() < 1e-6).unwrap_or(2),
                         tag: tag(A_SPEED, d.id, 0),
-                    },
-                    Control::Check { title: "Reverse scroll".into(), on: d.invert_scroll, tag: tag(A_SCROLL, d.id, 0) },
-                ];
-                if d.is_ios() {
-                    row.push(Control::Check { title: "Landscape".into(), on: d.landscape, tag: tag(A_LANDSCAPE, d.id, 0) });
-                }
-                row.push(Control::Button { title: "Forget".into(), tag: tag(A_FORGET, d.id, 0) });
-                rows.push(FormRow::Row(row));
-                let candidates = self.settings.attach_candidates(d.id);
-                let mut beside = vec!["Beside this Mac".to_string()];
-                beside.extend(candidates.iter().filter_map(|c| self.settings.by_id(*c)).map(|p| format!("Beside {}", p.name)));
-                rows.push(FormRow::Row(vec![
-                    Control::Label { text: "      Position".into(), bold: false },
-                    Control::Popup {
-                        items: beside,
-                        selected: d.parent.and_then(|p| candidates.iter().position(|c| *c == p)).map_or(0, |i| i + 1),
-                        tag: tag(A_ATTACH, d.id, 0),
-                    },
-                    Control::Popup {
-                        items: SPANS.iter().map(|s| d.edge.span_label(*s)).collect(),
-                        selected: SPANS.iter().position(|s| *s == d.span).unwrap_or(0),
-                        tag: tag(A_SPAN, d.id, 0),
-                    },
-                ]));
-                if d.kind == DeviceKind::AndroidTv {
-                    rows.push(FormRow::Row(vec![
-                        Control::Label { text: "      TV control".into(), bold: false },
-                        Control::Segmented {
-                            labels: vec!["Mouse pointer".into(), "Remote-style (D-pad)".into()],
-                            selected: usize::from(d.tv_control == TvControl::Dpad),
-                            tag: tag(A_TV, d.id, 0),
-                        },
-                    ]));
-                }
+                    }],
+                ),
+                Field::new("Reverse scroll", vec![Ctl::Switch { on: d.invert_scroll, tag: tag(A_SCROLL, d.id, 0), locked: false }]),
+            ];
+            if d.is_ios() {
+                input.push(Field::new("Landscape", vec![Ctl::Switch { on: d.landscape, tag: tag(A_LANDSCAPE, d.id, 0), locked: false }]));
             }
+            if d.kind == DeviceKind::AndroidTv {
+                input.push(Field::new(
+                    "Control",
+                    vec![Ctl::Seg {
+                        items: vec!["Pointer".into(), "D-pad".into()],
+                        selected: usize::from(d.tv_control == TvControl::Dpad),
+                        tag: tag(A_TV, d.id, 0),
+                    }],
+                ));
+            }
+            vec![
+                Block::Title { text: d.name.clone(), sub: format!("{} · {state}{shortcut}", d.kind.label()), dot: Some(self.color_of(d.id)) },
+                Block::Heading("Placement".into()),
+                Block::Group(vec![
+                    Field::new(
+                        "Beside",
+                        vec![Ctl::Select {
+                            items: beside,
+                            selected: d.parent.and_then(|p| candidates.iter().position(|c| *c == p)).map_or(0, |i| i + 1),
+                            tag: tag(A_ATTACH, d.id, 0),
+                        }],
+                    ),
+                    Field::new(
+                        "Edge",
+                        vec![Ctl::Seg {
+                            items: EDGES.iter().map(|e| e.label().to_string()).collect(),
+                            selected: EDGES.iter().position(|e| *e == d.edge).unwrap_or(0),
+                            tag: tag(A_EDGE, d.id, 0),
+                        }],
+                    ),
+                    Field::new(
+                        "Covers",
+                        vec![Ctl::Select {
+                            items: SPANS.iter().map(|s| d.edge.span_label(*s)).collect(),
+                            selected: SPANS.iter().position(|s| *s == d.span).unwrap_or(0),
+                            tag: tag(A_SPAN, d.id, 0),
+                        }],
+                    ),
+                ]),
+                Block::Heading("Input".into()),
+                Block::Group(input),
+                Block::Buttons(vec![
+                    Ctl::Button { title: "Control now".into(), tag: tag(A_CONTROL, d.id, 0), look: BtnLook::Normal },
+                    Ctl::Button { title: "Forget…".into(), tag: tag(A_FORGET, d.id, 0), look: BtnLook::Danger },
+                ]),
+            ]
+        }
+
+        fn devices_blocks(&self) -> Vec<Block> {
+            let mut v = vec![Block::Heading("Paired devices".into())];
+            if self.settings.devices.is_empty() {
+                v.push(Block::Note("Nothing paired yet. Follow the three steps below on the device you want to control.".into()));
+            } else {
+                v.push(Block::Group(
+                    self.settings
+                        .devices
+                        .iter()
+                        .enumerate()
+                        .map(|(n, d)| {
+                            let linked = self.engine.is_linked(d.id);
+                            let mut trailing = vec![Ctl::Status { text: if linked { "Connected".into() } else { "Offline".into() }, ok: linked }];
+                            if n < 9 {
+                                trailing.push(Ctl::Keys(vec!["⌃".into(), "⌥".into(), format!("{}", n + 1)]));
+                            }
+                            trailing.push(Ctl::Button { title: "Arrange".into(), tag: tag(A_ARRANGE_DEV, d.id, 0), look: BtnLook::Ghost });
+                            Field::new(d.name.clone(), trailing)
+                                .note(format!("{} · {}", d.kind.label(), self.settings.placement_label(d)))
+                                .dot(self.color_of(d.id))
+                        })
+                        .collect(),
+                ));
+            }
+            v.push(Block::Heading("Pair a new device".into()));
+            v.push(Block::Steps(vec![
+                ("Open Bluetooth on the device".into(), "iPhone/iPad: Settings › Bluetooth. Android: Connected devices › Pair new device.".into()),
+                ("Tap your Mac's name".into(), "iPhone lists oneCursor under your Mac's own name. Nothing to install.".into()),
+                ("Push toward it".into(), "oneCursor asks where it sits. Push the pointer off that edge.".into()),
+            ]));
+            v.push(Block::Note("iPhone and iPad show the pointer only with Settings › Accessibility › Touch › AssistiveTouch turned on.".into()));
+            v
+        }
+
+        fn feedback_blocks(&self) -> Vec<Block> {
             let f = &self.settings.feedback;
-            rows.push(FormRow::Heading("Crossing animation".into()));
-            rows.push(FormRow::Row(vec![
-                Control::Check { title: "Animate crossings".into(), on: f.glow, tag: tag(A_GLOW, 0, 0) },
-                Control::Popup {
-                    items: Animation::ALL.iter().map(|a| a.label().to_string()).collect(),
+            let hex = |rgb: [f64; 3]| rgb.iter().fold(0u32, |acc, c| (acc << 8) | (c * 255.0).round() as u32);
+            let subs = [
+                "A soft burst at the crossing",
+                "The edge stretches as you push",
+                "Sparks fly at your crossing speed",
+                "Rings spread from where you land",
+                "A beam traces the edge you crossed",
+            ];
+            let size_i = SIZES.iter().position(|s| (f.intensity - s).abs() < 1e-6).unwrap_or(2);
+            vec![
+                Block::Heading("Crossing animation".into()),
+                Block::Cards {
+                    items: Animation::ALL.iter().zip(subs).map(|(a, s)| (a.label().to_string(), s.to_string())).collect(),
                     selected: Animation::ALL.iter().position(|a| *a == f.animation).unwrap_or(0),
                     tag: tag(A_STYLE, 0, 0),
+                    color: hex(f.accent.rgb()),
                 },
-                Control::Popup {
-                    items: Accent::ALL.iter().map(|a| a.label().to_string()).collect(),
-                    selected: Accent::ALL.iter().position(|a| *a == f.accent).unwrap_or(0),
-                    tag: tag(A_ACCENT, 0, 0),
-                },
-                Control::Label { text: "Size".into(), bold: false },
-                Control::Slider {
-                    min: 0.0,
-                    max: (SIZES.len() - 1) as f64,
-                    value: SIZES.iter().position(|s| (f.intensity - s).abs() < 1e-6).unwrap_or(2) as f64,
-                    ticks: SIZES.len(),
-                    tag: tag(A_SIZE, 0, 0),
-                },
-                Control::Label { text: format!("{}×", f.intensity), bold: false },
-                Control::Button { title: "Preview".into(), tag: tag(A_PREVIEW, 0, 0) },
-            ]));
-            rows.push(FormRow::Heading("Feedback".into()));
-            rows.push(FormRow::Row(vec![
-                Control::Check { title: "Sound".into(), on: f.sound, tag: tag(A_SOUND, 0, 0) },
-                Control::Check { title: "Trackpad haptic".into(), on: f.haptic, tag: tag(A_HAPTIC, 0, 0) },
-            ]));
-            rows.push(FormRow::Heading("General".into()));
-            rows.push(FormRow::Row(vec![
-                Control::Check { title: "Open at login".into(), on: login::state() != LoginItem::Off, tag: tag(A_LOGIN, 0, 0) },
-                Control::Check { title: "Pause oneCursor".into(), on: self.settings.paused, tag: tag(A_PAUSE, 0, 0) },
-            ]));
-            rows.push(FormRow::Row(vec![
-                Control::Button { title: "How to add a device…".into(), tag: tag(A_HELP, 0, 0) },
-                Control::Button { title: "Diagnostics…".into(), tag: tag(A_DOCTOR, 0, 0) },
-                Control::Button { title: "Open log".into(), tag: tag(A_LOG, 0, 0) },
-            ]));
-            rows.push(FormRow::Note(
-                "Shortcuts: ⌃⌥1…9 jump to a device (same again to come back) · ⌃⌥W toggles the last device · Left-Ctrl ×3 always returns to this Mac".into(),
-            ));
-            rows
+                Block::Heading("Look and feel".into()),
+                Block::Group(vec![
+                    Field::new("Animate crossings", vec![Ctl::Switch { on: f.glow, tag: tag(A_GLOW, 0, 0), locked: false }])
+                        .note("Also the glow as the pointer nears a device edge"),
+                    Field::new(
+                        "Animation colour",
+                        vec![Ctl::Swatches {
+                            colors: Accent::ALL.iter().map(|a| hex(a.rgb())).collect(),
+                            selected: Accent::ALL.iter().position(|a| *a == f.accent).unwrap_or(0),
+                            tag: tag(A_ACCENT, 0, 0),
+                        }],
+                    ),
+                    Field::new(
+                        "Size",
+                        vec![
+                            Ctl::Slider { steps: SIZES.len(), value: size_i, label: format!("{}×", SIZES[size_i]), tag: tag(A_SIZE, 0, 0) },
+                            Ctl::Button { title: "Preview".into(), tag: tag(A_PREVIEW, 0, 0), look: BtnLook::Normal },
+                        ],
+                    ),
+                    Field::new("Sound on crossing", vec![Ctl::Switch { on: f.sound, tag: tag(A_SOUND, 0, 0), locked: false }]),
+                    Field::new("Trackpad haptic", vec![Ctl::Switch { on: f.haptic, tag: tag(A_HAPTIC, 0, 0), locked: false }]),
+                ]),
+            ]
+        }
+
+        fn shortcuts_blocks(&self) -> Vec<Block> {
+            let keys = |k: &[&str]| Ctl::Keys(k.iter().map(|s| s.to_string()).collect());
+            vec![
+                Block::Heading("Move between screens".into()),
+                Block::Group(vec![
+                    Field::new("Jump to device 1–9", vec![keys(&["⌃", "⌥", "1…9"])]).note("Press again to come back"),
+                    Field::new("Toggle the last device", vec![keys(&["⌃", "⌥", "W"])]),
+                    Field::new("Always return to the Mac", vec![keys(&["Left ⌃", "Left ⌃", "Left ⌃"])]).note("Failsafe, works any time"),
+                ]),
+                Block::Heading("Safety".into()),
+                Block::Group(vec![
+                    Field::new("Release every key and button when control returns", vec![Ctl::Switch { on: true, tag: 0, locked: true }])
+                        .note("Also on sleep, disconnect, Bluetooth reset, secure input and quit"),
+                    Field::new("Block Mac gestures while on a device", vec![Ctl::Switch { on: true, tag: 0, locked: true }])
+                        .note("A swipe can't switch Spaces behind your back"),
+                ]),
+            ]
+        }
+
+        fn general_blocks(&self) -> Vec<Block> {
+            let r = &self.res;
+            let pct = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{v:.1}%"));
+            let p = perms::check();
+            let bt = HidPeripheral::authorization() == "allowed";
+            let perm = |label: &str, sub: &str, ok: bool, pane: usize| {
+                let trailing = if ok {
+                    vec![Ctl::Status { text: "Allowed".into(), ok: true }]
+                } else {
+                    vec![
+                        Ctl::Status { text: "Not allowed".into(), ok: false },
+                        Ctl::Button { title: "Open Settings".into(), tag: tag(A_PRIVACY, 0, pane), look: BtnLook::Normal },
+                    ]
+                };
+                Field::new(label, trailing).note(sub)
+            };
+            vec![
+                Block::Heading("Resource use".into()),
+                Block::Stats(vec![
+                    (format!("{:.1} MB", r.launch_mb), "Memory at launch".into()),
+                    (pct(r.idle), "CPU while idle".into()),
+                    (pct(r.controlling), "CPU while controlling".into()),
+                    (r.latency_p50.map_or("—".into(), |v| format!("{v:.0} ms")), "Pointer to radio, p50".into()),
+                ]),
+                Block::Note(
+                    "oneCursor sleeps until there's input to send. Close this window and most of its memory is given back; oneCursor stays in the menu bar. A dash means not measured yet: the last two fill in after your next session on a device."
+                        .into(),
+                ),
+                Block::Heading("Permissions".into()),
+                Block::Group(vec![
+                    perm("Bluetooth", "Appear as a keyboard and mouse", bt, 0),
+                    perm("Accessibility", "Move the pointer between screens", p.accessibility, 1),
+                    perm("Input Monitoring", "Forward keys and clicks", p.input_monitoring, 2),
+                ]),
+                Block::Heading("Startup".into()),
+                Block::Group(vec![
+                    Field::new("Open at login", vec![Ctl::Switch { on: login::state() != LoginItem::Off, tag: tag(A_LOGIN, 0, 0), locked: false }])
+                        .note("Starts quietly in the menu bar"),
+                    Field::new("Show this window at launch", vec![Ctl::Switch { on: self.settings.show_window, tag: tag(A_SHOWWIN, 0, 0), locked: false }])
+                        .note("When you open oneCursor yourself, not at login"),
+                ]),
+                Block::Heading("oneCursor".into()),
+                Block::Group(vec![
+                    Field::new("Pause oneCursor", vec![Ctl::Switch { on: self.settings.paused, tag: tag(A_PAUSE, 0, 0), locked: false }])
+                        .note("The pointer stays on this Mac until you turn this off"),
+                    Field::new("How to add a device", vec![Ctl::Button { title: "Show".into(), tag: tag(A_HELP, 0, 0), look: BtnLook::Normal }]),
+                    Field::new("Diagnostics", vec![Ctl::Button { title: "Show".into(), tag: tag(A_DOCTOR, 0, 0), look: BtnLook::Normal }])
+                        .note("Bluetooth, permissions, devices and latency"),
+                    Field::new("Log", vec![Ctl::Button { title: "Open".into(), tag: tag(A_LOG, 0, 0), look: BtnLook::Normal }])
+                        .note("~/Library/Logs/oneCursor.log"),
+                    Field::new("Quit oneCursor", vec![Ctl::Button { title: "Quit".into(), tag: tag(A_QUIT, 0, 0), look: BtnLook::Danger }]),
+                ]),
+            ]
         }
 
         fn on_menu(&mut self, t: u32) -> Option<Deferred> {
@@ -1147,7 +1599,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 A_DOCTOR => return Some(Deferred::Info("oneCursor diagnostics".into(), self.doctor_text())),
                 A_LOG => return Some(Deferred::OpenLog),
                 A_QUIT => self.begin_shutdown("quit from menu"),
-                A_SETTINGS => return Some(Deferred::OpenSettings),
+                A_SETTINGS => return Some(Deferred::OpenWindow(Page::General)),
+                A_OPEN => return Some(Deferred::OpenWindow(Page::Arrange)),
                 A_LOGIN => {
                     let enable = login::state() == LoginItem::Off;
                     return match login::set(enable) {
@@ -1179,6 +1632,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 format!("{} connected", self.ready.len())
             };
             let mut v = vec![MenuEntry::Title(format!("oneCursor — {status}")), MenuEntry::Separator];
+            v.push(MenuEntry::item("Open oneCursor…", tag(A_OPEN, 0, 0)));
             v.push(MenuEntry::item("Settings…", tag(A_SETTINGS, 0, 0)));
             v.push(MenuEntry::Separator);
             if self.settings.devices.is_empty() {
@@ -1361,6 +1815,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 log!("secure input is active (password field?) — returning to this Mac so keys can't leak");
                 self.run_engine(|e, now, out| e.suspend(now, out));
             }
+            self.sample_cpu(now);
             if now - self.last_display_refresh > 2000.0 {
                 self.last_display_refresh = now;
                 self.engine.set_displays(cursor::displays());
@@ -1427,6 +1882,24 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
     }
 
     pub fn main() {
+        // `onecursor make-icon DIR`: render the app icon set (see scripts/make-icon.sh).
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("make-icon") {
+            let dir = args.get(2).cloned().unwrap_or_else(|| "AppIcon.iconset".into());
+            let _ = std::fs::create_dir_all(&dir);
+            let mut ok = true;
+            for (pt, scale) in [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)] {
+                let name = if scale == 1 { format!("icon_{pt}x{pt}.png") } else { format!("icon_{pt}x{pt}@2x.png") };
+                ok &= oc_macos::logo::write_icon_png(pt * scale, &format!("{dir}/{name}"));
+            }
+            if let Some(extra) = args.get(3) {
+                for (name, st) in [("idle", logo::Status::Idle), ("controlling", logo::Status::Controlling), ("paused", logo::Status::Paused)] {
+                    ok &= logo::write_status_png(st, &format!("{extra}/status-{name}.png"));
+                }
+            }
+            println!("{} {dir}", if ok { "wrote" } else { "FAILED writing" });
+            return;
+        }
         let o = parse();
         let log_path = o.log.clone().map(PathBuf::from).unwrap_or_else(default_log_path);
         crate::log::init(Some(log_path.to_str().unwrap_or("/tmp/oneCursor.log")));
@@ -1448,8 +1921,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             Ok(f) => match f.try_lock() {
                 Ok(()) => std::mem::forget(f),
                 Err(_) => {
-                    log!("another oneCursor is already running — this copy exits");
+                    log!("another oneCursor is already running — asking it to open its window; this copy exits");
                     eprintln!("oneCursor is already running (see the menu bar).");
+                    ui::ask_running_copy_to_show();
                     return;
                 }
             },
@@ -1520,6 +1994,10 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 shutdown_at: None,
                 last_display_refresh: 0.0,
                 last_stats_log: 0.0,
+                bt_on: false,
+                res: Resources::default(),
+                ui_page: Page::Arrange,
+                ui_selected: None,
             })
         });
 
@@ -1575,7 +2053,27 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             }
         };
 
-        ui::run_application(mtm);
+        // Launching the app opens its window (not when macOS starts it at login);
+        // opening it again while it runs (Finder, Spotlight, a second copy) does too.
+        ui::run_application_with_open(
+            mtm,
+            move |at_login| {
+                log!("launched{}", if at_login { " at login — staying in the menu bar" } else { "" });
+                let show = with_app(|a| {
+                    a.res.launch_mb = crate::bench::footprint_now_mb();
+                    a.settings.show_window
+                })
+                .unwrap_or(true);
+                if !at_login && show && std::env::var("ONECURSOR_SNAPSHOT").is_err() {
+                    // A beat later, once the app is fully up and can take focus.
+                    runloop::after(0.15, move || open_window(mtm, Some(Page::Arrange)));
+                }
+                if let Ok(path) = std::env::var("ONECURSOR_SNAPSHOT") {
+                    runloop::after(1.0, move || debug_snapshots(mtm, &path));
+                }
+            },
+            move || open_window(mtm, None),
+        );
     }
 }
 
@@ -1599,6 +2097,28 @@ mod bench {
     }
     unsafe extern "C" {
         fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+    }
+
+    #[repr(C)]
+    struct TaskVmInfo {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        rest: [u64; 16],
+        phys_footprint: u64,
+    }
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: i32, info: *mut TaskVmInfo, count: *mut u32) -> i32;
+    }
+
+    /// Physical footprint in MB (what Activity Monitor shows as Memory), cheaply.
+    pub fn footprint_now_mb() -> f64 {
+        const TASK_VM_INFO: i32 = 22;
+        let mut info = TaskVmInfo { virtual_size: 0, region_count: 0, page_size: 0, rest: [0; 16], phys_footprint: 0 };
+        let mut count = (std::mem::size_of::<TaskVmInfo>() / 4) as u32;
+        let ok = unsafe { task_info(mach_task_self_, TASK_VM_INFO, &mut info, &mut count) } == 0;
+        if ok { info.phys_footprint as f64 / (1024.0 * 1024.0) } else { 0.0 }
     }
 
     /// User + system CPU seconds used by this process so far.

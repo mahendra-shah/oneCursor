@@ -15,7 +15,7 @@ APP=target/oneCursor.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/onecursor "$APP/Contents/MacOS/onecursor"
-[ -f assets/AppIcon.icns ] || swift scripts/make-icon.swift
+[ -f assets/AppIcon.icns ] || scripts/make-icon.sh
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'

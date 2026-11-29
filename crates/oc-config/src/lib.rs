@@ -276,14 +276,27 @@ impl Default for Feedback {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Settings {
     #[serde(default)]
     pub feedback: Feedback,
     #[serde(default)]
     pub paused: bool,
+    /// Open the oneCursor window when the app is launched by hand (never at login).
+    #[serde(default = "yes")]
+    pub show_window: bool,
     #[serde(default)]
     pub devices: Vec<Device>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { feedback: Feedback::default(), paused: false, show_window: true, devices: Vec::new() }
+    }
 }
 
 #[derive(Debug)]
@@ -414,6 +427,65 @@ impl Settings {
         true
     }
 
+    /// One drag-and-drop in the Arrange window: put `id` on `edge` of `parent`
+    /// (`None` = this Mac's desktop) covering `span`. Devices it lands on make room:
+    /// one on a half moves to the other half if that is free (a whole-edge device
+    /// shrinks to the other half); anyone else takes the dropped device's old spot,
+    /// or a free edge of the Mac. Returns false, changing nothing, if `parent` is not
+    /// an iPhone/iPad, is circular, or `edge` faces back toward the parent's own anchor.
+    pub fn place(&mut self, id: TargetId, parent: Option<TargetId>, edge: Edge, span: [f64; 2]) -> bool {
+        if let Some(p) = parent {
+            if !self.attach_candidates(id).contains(&p) {
+                return false;
+            }
+            if self.by_id(p).is_some_and(|pd| pd.edge.side().opposite() == edge.side()) {
+                return false; // that side of the parent leads back where the parent came from
+            }
+        }
+        let Some(d) = self.by_id(id) else { return false };
+        let old = (d.parent, d.edge, d.span);
+        let hit: Vec<TargetId> = self
+            .devices
+            .iter()
+            .filter(|o| o.id != id && o.parent == parent && o.edge == edge && overlaps(o.span, span))
+            .map(|o| o.id)
+            .collect();
+        {
+            let d = self.by_id_mut(id).expect("checked");
+            d.parent = parent;
+            d.edge = edge;
+            d.span = span;
+        }
+        let other_half = if span == SPANS[1] {
+            Some(SPANS[2])
+        } else if span == SPANS[2] {
+            Some(SPANS[1])
+        } else {
+            None
+        };
+        for o in hit {
+            let free = |s: &Self, p: Option<TargetId>, e: Edge, sp: [f64; 2]| {
+                !s.devices.iter().any(|x| x.id != o && x.parent == p && x.edge == e && overlaps(x.span, sp))
+            };
+            let slot = if let Some(h) = other_half.filter(|h| free(self, parent, edge, *h)) {
+                (parent, edge, h)
+            } else {
+                let (op, oe, os) = old;
+                let parent_ok = op.is_none_or(|p| p != o && !self.descends_from(p, o) && self.by_id(p).is_some_and(Device::is_ios));
+                if parent_ok && free(self, op, oe, os) {
+                    old
+                } else {
+                    let e = Edge::ALL.into_iter().find(|e| free(self, None, *e, whole())).unwrap_or(oe);
+                    (None, e, whole())
+                }
+            };
+            if let Some(x) = self.by_id_mut(o) {
+                (x.parent, x.edge, x.span) = slot;
+            }
+        }
+        true
+    }
+
     /// Devices this one can be attached beside: iPhones/iPads other than itself and
     /// anything already attached (directly or not) to it.
     pub fn attach_candidates(&self, id: TargetId) -> Vec<TargetId> {
@@ -512,6 +584,66 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ios_pair() -> (Settings, TargetId, TargetId) {
+        let mut s = Settings::default();
+        let a = s.register("a");
+        let b = s.register("b");
+        s.set_kind(a, DeviceKind::Iphone);
+        s.set_kind(b, DeviceKind::Ipad);
+        s.place(a, None, Edge::Right, whole());
+        s.place(b, None, Edge::Left, whole());
+        (s, a, b)
+    }
+
+    fn slot(s: &Settings, id: TargetId) -> (Option<TargetId>, Edge, [f64; 2]) {
+        let d = s.by_id(id).unwrap();
+        (d.parent, d.edge, d.span)
+    }
+
+    #[test]
+    fn dropping_a_half_onto_a_whole_edge_splits_it() {
+        let (mut s, a, b) = ios_pair();
+        assert!(s.place(b, None, Edge::Right, SPANS[2]));
+        assert_eq!(slot(&s, b), (None, Edge::Right, SPANS[2]));
+        assert_eq!(slot(&s, a), (None, Edge::Right, SPANS[1]), "the iPhone keeps the other half");
+    }
+
+    #[test]
+    fn dropping_onto_an_occupied_spot_swaps() {
+        let (mut s, a, b) = ios_pair();
+        assert!(s.place(b, None, Edge::Right, whole()));
+        assert_eq!(slot(&s, b), (None, Edge::Right, whole()));
+        assert_eq!(slot(&s, a), (None, Edge::Left, whole()), "the iPhone takes the iPad's old edge");
+    }
+
+    #[test]
+    fn drop_beside_a_device_chains_and_rejects_bad_sides_and_loops() {
+        let (mut s, a, b) = ios_pair();
+        // The iPhone sits on the Mac's right edge: its left side leads back to the Mac.
+        assert!(!s.place(b, Some(a), Edge::Left, whole()));
+        assert!(s.place(b, Some(a), Edge::Right, whole()));
+        assert_eq!(slot(&s, b), (Some(a), Edge::Right, whole()));
+        // The iPhone can't now go beside the iPad that sits beside it.
+        assert!(!s.place(a, Some(b), Edge::Right, whole()));
+        assert_eq!(slot(&s, a), (None, Edge::Right, whole()));
+    }
+
+    #[test]
+    fn a_displaced_device_never_ends_up_beside_itself() {
+        let (mut s, a, b) = ios_pair();
+        let c = s.register("c");
+        s.set_kind(c, DeviceKind::Iphone);
+        assert!(s.place(c, Some(a), Edge::Top, whole())); // c beside a
+        assert!(s.place(b, Some(c), Edge::Right, whole())); // b beside c
+        // Move c onto a's right edge... a is the Mac's right device; drop c on the Mac's right edge.
+        assert!(s.place(c, None, Edge::Right, whole()));
+        // a was there and takes c's old slot (beside a) — impossible, so it gets a free Mac edge.
+        let (pa, _, _) = slot(&s, a);
+        assert_eq!(pa, None);
+        assert!(s.targets().iter().all(|t| t.parent != Some(t.id)));
+        assert_eq!(slot(&s, b), (Some(c), Edge::Right, whole()), "b still rides along beside c");
+    }
 
     fn three_ios() -> Settings {
         let mut s = Settings::default();

@@ -56,7 +56,7 @@ When the pointer crosses a screen edge you've assigned to a device, your Mac's k
 - **Mac gestures are blocked while you're on a device,** so a swipe never moves the Mac behind you.
 
 **App**
-- Lives in the menu bar, with a Settings window covering devices, edges, animation, colour, size, sound and haptic.
+- **A real window when you want one.** Open oneCursor from Finder, Spotlight or the menu bar. **Arrange** draws your displays and devices to scale: drag a device to the edge it should sit beside, or beside an iPhone/iPad to chain it, with an inspector for its settings. **Devices**, **Feedback** (animation previews, colour, size, sound, haptic), **Shortcuts** and **General** (live resource use, permission status, startup) hold the rest. Close it and oneCursor goes back to the menu bar; at login it starts quietly there.
 - Open at login; settings persist across restarts and reinstalls.
 - Built-in diagnostics for permissions, Bluetooth state, connected devices and latency.
 
@@ -101,7 +101,7 @@ crates/oc-macos    CoreBluetooth peripheral, CGEventTap capture, cursor control,
                    settings window, Core Graphics animations, login item
 apps/onecursor     the application
 scripts/           bundle, sign, install, run, icon generation
-design/            interactive mockups of the arrange window (open in a browser)
+design/            HTML mockups the Arrange window was designed from (open in a browser)
 ```
 
 The engine is pure logic with no OS dependencies: it turns input events into HID reports and edge transitions. Each platform crate supplies only input capture, cursor control and the Bluetooth peripheral, which is what makes Windows and Linux hosts a backend-only job.
@@ -125,7 +125,6 @@ target/release/onecursor --help               # all options
 
 - **macOS host only for now.** Windows and Linux backends are next.
 - **Android TV can't pair with a Mac host.** Its pairing screen lists only devices whose Bluetooth class is keyboard/mouse, which macOS can't present. A Linux host or a small USB bridge dongle will cover it (see the [matrix](docs/compat-matrix.md)).
-- **Placement is set from menus and Settings for now.** A visual arrange window, where you drag devices to where they sit, is designed ([design/instrument.html](design/instrument.html)) but not built yet.
 - **iPhone/iPad orientation** is a manual per-device setting. There is no rotation signal without an app on the device.
 - **Trackpad gestures** are blocked rather than translated while on an iPhone. iOS has no gesture HID; iPad trackpad passthrough is planned.
 
@@ -135,7 +134,7 @@ target/release/onecursor --help               # all options
 - [x] Multi-device edge assignment, crossing animations, settings window
 - [x] Memory and CPU optimisation; latency measurement
 - [x] Shared edges and device-to-device chaining
-- [ ] Visual arrange window (drag devices to where they sit)
+- [x] Arrange window (drag devices to where they sit)
 - [ ] Linux host (BlueZ), which also unlocks Android TV
 - [ ] Windows host
 - [ ] USB bridge dongle (ESP32-S3 / nRF52840) for TVs and locked-down hosts
@@ -197,7 +196,8 @@ oneCursor is built to be negligible on your hardware: one small native process w
 |---|---|---|
 | **Install size** | 1.7 MB app (1.1 MB binary) | `du`. Native Rust; no bundled runtime or frameworks |
 | **Memory at launch** | 14 MB | `footprint` |
-| **Memory after heavy use** | 18–27 MB | after many animated crossings and opening Settings. Animation windows are released 3 s after each crossing |
+| **Memory after heavy use** | 18–27 MB | after many animated crossings. Animation windows are released 3 s after each crossing |
+| **Memory with the window open** | ~46 MB at the default size · ≤ 57 MB after rapid page switching · 80–120 MB maximised on a Retina display while dragging | `footprint` and the `ONECURSOR_SNAPSHOT=-` probe. Mostly the window's own 8-bit pixel buffers; closing the window frees them (~31 MB after) |
 | **CPU while idle** | ~0 % | nothing polls; the process sleeps on the run loop |
 | **CPU while controlling a device** | 1.4–2.0 % of one core | per-session `getrusage`, logged on return |
 | **Timer wakeups while controlling** | 5–14 per second | was ~510/s before the scheduler learned to sleep until the next due report |
