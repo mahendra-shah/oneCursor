@@ -1,0 +1,576 @@
+//! CoreBluetooth HID-over-GATT peripheral.
+//!
+//! Research findings applied (see SPEC.md §1.1, §6.2):
+//! - SIG *service* UUIDs are published in expanded 128-bit form; the 16-bit
+//!   form is rejected with `CBErrorUUIDNotAllowed`. Characteristics use 16-bit.
+//! - Every HID attribute requires encryption, except Protocol Mode (hosts write
+//!   it before pairing). Without encryption iOS subscribes but ignores input.
+//! - All values are dynamic (served from read requests) so we control them.
+//! - A baseline (all-zero) report is sent on every subscribe.
+//! - Advertisement = short local name + HID service UUID only (≤31 bytes).
+
+use oc_hid::descriptor::{Topology, HID_INFORMATION, MAX_REPORT_MAP, PNP_ID};
+use oc_hid::report::{ABSOLUTE_LEN, CONSUMER_LEN, KEYBOARD_LEN, MOUSE_COMPACT_LEN, MOUSE_LEN};
+use oc_hid::{Report, ReportId};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadOnly, Message};
+use objc2_core_bluetooth::*;
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSData, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString,
+};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
+
+#[derive(Clone, Debug)]
+pub struct PeripheralConfig {
+    pub local_name: String,
+    pub topology: Topology,
+    pub include_device_info: bool,
+    pub include_battery: bool,
+}
+
+impl Default for PeripheralConfig {
+    fn default() -> Self {
+        Self {
+            local_name: "oneCursor".into(),
+            topology: Topology::Composite,
+            include_device_info: true,
+            include_battery: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum PeripheralEvent {
+    State(&'static str),
+    ServiceAdded { name: &'static str, error: Option<String> },
+    ServiceBuildFailed { name: &'static str, reason: String },
+    AdvertisingStarted { error: Option<String> },
+    Subscribed { central: String, characteristic: &'static str, max_update_len: usize },
+    Unsubscribed { central: String, characteristic: &'static str },
+    Read { characteristic: &'static str, offset: usize },
+    Write { characteristic: &'static str, value: Vec<u8> },
+    ReadyToUpdate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendResult {
+    Sent,
+    /// Transmit queue full; wait for `ReadyToUpdate`.
+    Busy,
+    /// Nobody subscribed to this report.
+    NotSubscribed,
+}
+
+type Callback = Rc<dyn Fn(PeripheralEvent)>;
+
+struct Attr {
+    name: &'static str,
+    ch: Retained<CBMutableCharacteristic>,
+    value: Vec<u8>,
+}
+
+pub struct State {
+    cfg: PeripheralConfig,
+    attrs: Vec<Attr>,
+    services: Vec<(&'static str, Retained<CBMutableService>)>,
+    pending_services: usize,
+    advertising_requested: bool,
+    /// 0 = compact advertisement (16-bit HID UUID), 1 = fallback (128-bit UUID, short name).
+    adv_attempt: u8,
+    subscribers: BTreeMap<&'static str, BTreeSet<String>>,
+    centrals: BTreeMap<String, Retained<CBCentral>>,
+    callback: Callback,
+}
+
+impl State {
+    fn attr_name(&self, ch: &CBCharacteristic) -> Option<&'static str> {
+        let p = ch as *const CBCharacteristic as *const u8;
+        self.attrs
+            .iter()
+            .find(|a| (&*a.ch as *const CBMutableCharacteristic as *const u8) == p)
+            .map(|a| a.name)
+    }
+
+    fn attr_mut(&mut self, name: &str) -> Option<&mut Attr> {
+        self.attrs.iter_mut().find(|a| a.name == name)
+    }
+
+    fn attr(&self, name: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|a| a.name == name)
+    }
+}
+
+pub struct Ivars {
+    state: RefCell<State>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; Delegate does not implement Drop.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OCHidPeripheralDelegate"]
+    #[ivars = Ivars]
+    pub struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl CBPeripheralManagerDelegate for Delegate {
+        #[unsafe(method(peripheralManagerDidUpdateState:))]
+        fn did_update_state(&self, manager: &CBPeripheralManager) {
+            let st = unsafe { manager.state() };
+            let name = match st {
+                CBManagerState::PoweredOn => "poweredOn",
+                CBManagerState::PoweredOff => "poweredOff",
+                CBManagerState::Unauthorized => "unauthorized (grant Bluetooth in System Settings > Privacy)",
+                CBManagerState::Unsupported => "unsupported",
+                CBManagerState::Resetting => "resetting",
+                _ => "unknown",
+            };
+            self.emit(PeripheralEvent::State(name));
+            if st == CBManagerState::PoweredOn {
+                self.publish(manager);
+            } else {
+                // Bluetooth off/reset (toggle, sleep/wake): CoreBluetooth discards our
+                // services and every connection. Forget them so the next power-on
+                // republishes from scratch, and report each subscriber as gone.
+                self.teardown(manager);
+            }
+        }
+
+        #[unsafe(method(peripheralManager:didAddService:error:))]
+        fn did_add_service(&self, manager: &CBPeripheralManager, service: &CBService, error: Option<&NSError>) {
+            let (name, start) = {
+                let mut s = self.ivars().state.borrow_mut();
+                let p = service as *const CBService as *const u8;
+                let name = s
+                    .services
+                    .iter()
+                    .find(|(_, sv)| (&**sv as *const CBMutableService as *const u8) == p)
+                    .map(|(n, _)| *n)
+                    .unwrap_or("?");
+                s.pending_services = s.pending_services.saturating_sub(1);
+                let start = s.pending_services == 0 && !s.advertising_requested;
+                if start {
+                    s.advertising_requested = true;
+                }
+                (name, start)
+            };
+            self.emit(PeripheralEvent::ServiceAdded { name, error: error.map(describe) });
+            if start {
+                self.start_advertising(manager);
+            }
+        }
+
+        #[unsafe(method(peripheralManagerDidStartAdvertising:error:))]
+        fn did_start_advertising(&self, manager: &CBPeripheralManager, error: Option<&NSError>) {
+            let retry = error.is_some() && {
+                let mut s = self.ivars().state.borrow_mut();
+                let first = s.adv_attempt == 0;
+                s.adv_attempt = 1;
+                first
+            };
+            self.emit(PeripheralEvent::AdvertisingStarted { error: error.map(describe) });
+            if retry {
+                self.start_advertising(manager);
+            }
+        }
+
+        #[unsafe(method(peripheralManager:central:didSubscribeToCharacteristic:))]
+        fn did_subscribe(&self, manager: &CBPeripheralManager, central: &CBCentral, ch: &CBCharacteristic) {
+            let id = central_id(central);
+            let max = unsafe { central.maximumUpdateValueLength() };
+            let (name, baseline) = {
+                let mut s = self.ivars().state.borrow_mut();
+                let Some(name) = s.attr_name(ch) else { return };
+                s.subscribers.entry(name).or_default().insert(id.clone());
+                s.centrals.insert(id.clone(), central.retain());
+                let baseline = s.attr(name).map(|a| (a.ch.clone(), a.value.clone()));
+                (name, baseline)
+            };
+            // Some hosts stall until a first input report arrives: push the current (zero) state.
+            if let Some((c, v)) = baseline {
+                let data = NSData::with_bytes(&v);
+                unsafe { manager.updateValue_forCharacteristic_onSubscribedCentrals(&data, &c, None) };
+            }
+            self.emit(PeripheralEvent::Subscribed { central: id, characteristic: name, max_update_len: max });
+        }
+
+        #[unsafe(method(peripheralManager:central:didUnsubscribeFromCharacteristic:))]
+        fn did_unsubscribe(&self, _manager: &CBPeripheralManager, central: &CBCentral, ch: &CBCharacteristic) {
+            let id = central_id(central);
+            let name = {
+                let mut s = self.ivars().state.borrow_mut();
+                let Some(name) = s.attr_name(ch) else { return };
+                if let Some(set) = s.subscribers.get_mut(name) {
+                    set.remove(&id);
+                }
+                name
+            };
+            self.emit(PeripheralEvent::Unsubscribed { central: id, characteristic: name });
+        }
+
+        #[unsafe(method(peripheralManager:didReceiveReadRequest:))]
+        fn did_receive_read(&self, manager: &CBPeripheralManager, request: &CBATTRequest) {
+            let ch = unsafe { request.characteristic() };
+            let offset = unsafe { request.offset() };
+            let (name, value) = {
+                let s = self.ivars().state.borrow();
+                let name = s.attr_name(&ch);
+                (name, name.and_then(|n| s.attr(n)).map(|a| a.value.clone()))
+            };
+            let result = match value {
+                None => CBATTError::AttributeNotFound,
+                Some(v) if offset > v.len() => CBATTError::InvalidOffset,
+                Some(v) => {
+                    let data = NSData::with_bytes(&v[offset..]);
+                    unsafe { request.setValue(Some(&data)) };
+                    CBATTError::Success
+                }
+            };
+            unsafe { manager.respondToRequest_withResult(request, result) };
+            if let Some(n) = name {
+                self.emit(PeripheralEvent::Read { characteristic: n, offset });
+            }
+        }
+
+        #[unsafe(method(peripheralManager:didReceiveWriteRequests:))]
+        fn did_receive_writes(&self, manager: &CBPeripheralManager, requests: &NSArray<CBATTRequest>) {
+            let mut events = Vec::new();
+            for req in requests.to_vec() {
+                let ch = unsafe { req.characteristic() };
+                let value = unsafe { req.value() }.map(|d| d.to_vec()).unwrap_or_default();
+                let mut s = self.ivars().state.borrow_mut();
+                if let Some(name) = s.attr_name(&ch) {
+                    if matches!(name, "protocol_mode" | "keyboard_output")
+                        && let Some(a) = s.attr_mut(name) {
+                            a.value = value.clone();
+                        }
+                    events.push(PeripheralEvent::Write { characteristic: name, value });
+                }
+            }
+            if let Some(first) = requests.to_vec().first() {
+                unsafe { manager.respondToRequest_withResult(first, CBATTError::Success) };
+            }
+            for e in events {
+                self.emit(e);
+            }
+        }
+
+        #[unsafe(method(peripheralManagerIsReadyToUpdateSubscribers:))]
+        fn ready_to_update(&self, _manager: &CBPeripheralManager) {
+            self.emit(PeripheralEvent::ReadyToUpdate);
+        }
+    }
+);
+
+fn describe(e: &NSError) -> String {
+    format!("{} (code {})", e.localizedDescription(), e.code())
+}
+
+fn central_id(c: &CBCentral) -> String {
+    unsafe { c.identifier() }.UUIDString().to_string()
+}
+
+fn uuid(s: &str) -> Retained<CBUUID> {
+    unsafe { CBUUID::UUIDWithString(&NSString::from_str(s)) }
+}
+
+/// Expanded 128-bit form of a 16-bit SIG UUID (CoreBluetooth rejects the short form for services).
+fn sig128(short: u16) -> String {
+    format!("{short:08X}-0000-1000-8000-00805F9B34FB")
+}
+
+fn sig16(short: u16) -> String {
+    format!("{short:04X}")
+}
+
+struct CharSpec {
+    name: &'static str,
+    uuid: u16,
+    props: CBCharacteristicProperties,
+    perms: CBAttributePermissions,
+    value: Vec<u8>,
+    report_ref: Option<[u8; 2]>,
+}
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker, cfg: PeripheralConfig, callback: Callback) -> Retained<Self> {
+        let state = State {
+            cfg,
+            attrs: Vec::new(),
+            services: Vec::new(),
+            pending_services: 0,
+            advertising_requested: false,
+            adv_attempt: 0,
+            subscribers: BTreeMap::new(),
+            centrals: BTreeMap::new(),
+            callback,
+        };
+        let this = Self::alloc(mtm).set_ivars(Ivars { state: RefCell::new(state) });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn emit(&self, e: PeripheralEvent) {
+        let cb = self.ivars().state.borrow().callback.clone();
+        cb(e);
+    }
+
+    fn build_service(&self, name: &'static str, short: u16, specs: Vec<CharSpec>) -> Option<Retained<CBMutableService>> {
+        let mut built = Vec::new();
+        for spec in specs {
+            let res = objc2::exception::catch(AssertUnwindSafe(|| unsafe {
+                let ch = CBMutableCharacteristic::initWithType_properties_value_permissions(
+                    CBMutableCharacteristic::alloc(),
+                    &uuid(&sig16(spec.uuid)),
+                    spec.props,
+                    None,
+                    spec.perms,
+                );
+                if let Some(rr) = spec.report_ref {
+                    let data = NSData::with_bytes(&rr);
+                    let d = CBMutableDescriptor::initWithType_value(
+                        CBMutableDescriptor::alloc(),
+                        &uuid(&sig16(0x2908)),
+                        Some(&*data as &AnyObject),
+                    );
+                    let arr = NSArray::from_retained_slice(&[Retained::into_super(d)]);
+                    ch.setDescriptors(Some(&arr));
+                }
+                ch
+            }));
+            match res {
+                Ok(ch) => built.push((spec.name, ch, spec.value)),
+                Err(ex) => {
+                    let reason = ex.map(|e| format!("{e:?}")).unwrap_or_else(|| "unknown exception".into());
+                    self.emit(PeripheralEvent::ServiceBuildFailed { name: spec.name, reason });
+                    return None;
+                }
+            }
+        }
+        let service = unsafe {
+            CBMutableService::initWithType_primary(CBMutableService::alloc(), &uuid(&sig128(short)), true)
+        };
+        let supers: Vec<Retained<CBCharacteristic>> =
+            built.iter().map(|(_, c, _)| Retained::into_super(c.clone())).collect();
+        unsafe { service.setCharacteristics(Some(&NSArray::from_retained_slice(&supers))) };
+
+        let mut s = self.ivars().state.borrow_mut();
+        for (n, ch, value) in built {
+            s.attrs.push(Attr { name: n, ch, value });
+        }
+        s.services.push((name, service.clone()));
+        Some(service)
+    }
+
+    fn teardown(&self, manager: &CBPeripheralManager) {
+        let gone: Vec<(String, &'static str)> = {
+            let mut s = self.ivars().state.borrow_mut();
+            let gone = s
+                .subscribers
+                .iter()
+                .flat_map(|(ch, set)| set.iter().map(move |c| (c.clone(), *ch)))
+                .collect();
+            s.subscribers.clear();
+            s.centrals.clear();
+            s.attrs.clear();
+            s.services.clear();
+            s.pending_services = 0;
+            s.advertising_requested = false;
+            gone
+        };
+        unsafe { manager.removeAllServices() };
+        for (central, characteristic) in gone {
+            self.emit(PeripheralEvent::Unsubscribed { central, characteristic });
+        }
+    }
+
+    fn publish(&self, manager: &CBPeripheralManager) {
+        if !self.ivars().state.borrow().services.is_empty() {
+            return; // already published (state can toggle on/off)
+        }
+        let cfg = self.ivars().state.borrow().cfg.clone();
+        use CBAttributePermissions as P;
+        use CBCharacteristicProperties as C;
+        let enc_r = P::ReadEncryptionRequired;
+        let enc_rw = P::ReadEncryptionRequired | P::WriteEncryptionRequired;
+
+        let mut map = [0u8; MAX_REPORT_MAP];
+        let n = cfg.topology.write_report_map(&mut map);
+
+        let mut hid = vec![
+            CharSpec { name: "hid_information", uuid: 0x2A4A, props: C::Read, perms: enc_r, value: HID_INFORMATION.to_vec(), report_ref: None },
+            CharSpec { name: "report_map", uuid: 0x2A4B, props: C::Read, perms: enc_r, value: map[..n].to_vec(), report_ref: None },
+            CharSpec { name: "control_point", uuid: 0x2A4C, props: C::WriteWithoutResponse, perms: P::WriteEncryptionRequired, value: vec![0], report_ref: None },
+            CharSpec { name: "protocol_mode", uuid: 0x2A4E, props: C::Read | C::WriteWithoutResponse, perms: P::Readable | P::Writeable, value: vec![1], report_ref: None },
+            CharSpec { name: "keyboard_input", uuid: 0x2A4D, props: C::Read | C::Notify, perms: enc_rw, value: vec![0; KEYBOARD_LEN], report_ref: Some([ReportId::Keyboard as u8, 1]) },
+            CharSpec { name: "keyboard_output", uuid: 0x2A4D, props: C::Read | C::Write | C::WriteWithoutResponse, perms: enc_rw, value: vec![0], report_ref: Some([ReportId::Keyboard as u8, 2]) },
+        ];
+        if cfg.topology.has_mouse() {
+            hid.push(CharSpec { name: "mouse_input", uuid: 0x2A4D, props: C::Read | C::Notify, perms: enc_rw, value: vec![0; if cfg.topology.compact_mouse() { MOUSE_COMPACT_LEN } else { MOUSE_LEN }], report_ref: Some([ReportId::Mouse as u8, 1]) });
+        }
+        if cfg.topology.has_absolute() {
+            hid.push(CharSpec { name: "abs_input", uuid: 0x2A4D, props: C::Read | C::Notify, perms: enc_rw, value: vec![0; ABSOLUTE_LEN], report_ref: Some([ReportId::Absolute as u8, 1]) });
+        }
+        hid.push(CharSpec { name: "consumer_input", uuid: 0x2A4D, props: C::Read | C::Notify, perms: enc_rw, value: vec![0; CONSUMER_LEN], report_ref: Some([ReportId::Consumer as u8, 1]) });
+
+        let mut to_add = Vec::new();
+        if cfg.include_device_info {
+            let dis = vec![
+                CharSpec { name: "manufacturer", uuid: 0x2A29, props: C::Read, perms: P::Readable, value: b"oneCursor".to_vec(), report_ref: None },
+                CharSpec { name: "pnp_id", uuid: 0x2A50, props: C::Read, perms: P::Readable, value: PNP_ID.to_vec(), report_ref: None },
+            ];
+            if let Some(s) = self.build_service("device_information", 0x180A, dis) {
+                to_add.push(s);
+            }
+        }
+        if cfg.include_battery {
+            let bas = vec![CharSpec { name: "battery_level", uuid: 0x2A19, props: C::Read | C::Notify, perms: P::Readable, value: vec![100], report_ref: None }];
+            if let Some(s) = self.build_service("battery", 0x180F, bas) {
+                to_add.push(s);
+            }
+        }
+        match self.build_service("hid", 0x1812, hid) {
+            Some(s) => to_add.push(s),
+            None => return,
+        }
+
+        self.ivars().state.borrow_mut().pending_services = to_add.len();
+        for s in to_add {
+            unsafe { manager.addService(&s) };
+        }
+    }
+
+    /// The legacy advertisement holds 31 bytes: flags (3) + service UUID list + name.
+    /// A 128-bit UUID costs 18 bytes, which leaves only 8 characters for the name;
+    /// anything longer silently pushes data out of the primary packet and iOS stops
+    /// offering the device. The 16-bit HID UUID costs 4 bytes. If macOS refuses it,
+    /// fall back to the 128-bit form with a name trimmed to fit.
+    fn start_advertising(&self, manager: &CBPeripheralManager) {
+        let (attempt, full_name) = {
+            let s = self.ivars().state.borrow();
+            (s.adv_attempt, s.cfg.local_name.clone())
+        };
+        let (svc, name) = if attempt == 0 {
+            (uuid(&sig16(0x1812)), full_name)
+        } else {
+            (uuid(&sig128(0x1812)), full_name.chars().take(8).collect())
+        };
+        let name = NSString::from_str(&name);
+        let uuids = NSArray::from_retained_slice(&[svc]);
+        unsafe {
+            let keys: [&NSString; 2] = [CBAdvertisementDataLocalNameKey, CBAdvertisementDataServiceUUIDsKey];
+            let vals: [&AnyObject; 2] = [&name, &uuids];
+            let dict = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &vals);
+            manager.startAdvertising(Some(&dict));
+        }
+    }
+}
+
+/// Owns the CBPeripheralManager and its delegate. Main thread only.
+pub struct HidPeripheral {
+    delegate: Retained<Delegate>,
+    manager: Retained<CBPeripheralManager>,
+    has_mouse: bool,
+    topology: Topology,
+}
+
+impl HidPeripheral {
+    pub fn new(mtm: MainThreadMarker, cfg: PeripheralConfig, on_event: impl Fn(PeripheralEvent) + 'static) -> Self {
+        let has_mouse = cfg.topology.has_mouse();
+        let topology = cfg.topology;
+        let delegate = Delegate::new(mtm, cfg, Rc::new(on_event));
+        let manager = unsafe {
+            CBPeripheralManager::initWithDelegate_queue(
+                CBPeripheralManager::alloc(),
+                Some(ProtocolObject::from_ref(&*delegate)),
+                None, // main queue
+            )
+        };
+        Self { delegate, manager, has_mouse, topology }
+    }
+
+    fn characteristic_for(id: ReportId) -> &'static str {
+        match id {
+            ReportId::Keyboard => "keyboard_input",
+            ReportId::Mouse => "mouse_input",
+            ReportId::Consumer => "consumer_input",
+            ReportId::Absolute => "abs_input",
+        }
+    }
+
+    /// Send a report to one device (`peer` = central id), or to every subscriber (`None`).
+    pub fn send(&self, report: &Report, peer: Option<&str>) -> SendResult {
+        let name = Self::characteristic_for(report.id());
+        let mut buf = [0u8; 8];
+        let bytes = report.encode_for(self.topology, &mut buf).to_vec();
+        let (ch, central) = {
+            let mut s = self.delegate.ivars().state.borrow_mut();
+            let subscribed = match peer {
+                Some(p) => s.subscribers.get(name).is_some_and(|set| set.contains(p)),
+                None => s.subscribers.get(name).is_some_and(|set| !set.is_empty()),
+            };
+            if !subscribed {
+                return SendResult::NotSubscribed;
+            }
+            let central = peer.and_then(|p| s.centrals.get(p).cloned());
+            let Some(a) = s.attr_mut(name) else { return SendResult::NotSubscribed };
+            a.value = bytes.clone();
+            (a.ch.clone(), central)
+        };
+        let data = NSData::with_bytes(&bytes);
+        let only = central.map(|c| NSArray::from_retained_slice(&[c]));
+        let ok = unsafe {
+            self.manager.updateValue_forCharacteristic_onSubscribedCentrals(&data, &ch, only.as_deref())
+        };
+        if ok { SendResult::Sent } else { SendResult::Busy }
+    }
+
+    fn subscribed_by(&self, characteristic: &str, peer: Option<&str>) -> bool {
+        let s = self.delegate.ivars().state.borrow();
+        let Some(set) = s.subscribers.get(characteristic) else { return false };
+        match peer {
+            Some(p) => set.contains(p),
+            None => !set.is_empty(),
+        }
+    }
+
+    pub fn is_subscribed(&self, characteristic: &str) -> bool {
+        self.subscribed_by(characteristic, None)
+    }
+
+    /// Ready for input forwarding (any device): keyboard or mouse report subscribed.
+    pub fn is_ready(&self) -> bool {
+        self.is_subscribed("keyboard_input") || (self.has_mouse && self.is_subscribed("mouse_input"))
+    }
+
+    /// Ready for input forwarding to one device.
+    pub fn is_ready_for(&self, peer: &str) -> bool {
+        self.subscribed_by("keyboard_input", Some(peer)) || (self.has_mouse && self.subscribed_by("mouse_input", Some(peer)))
+    }
+
+    pub fn topology(&self) -> Topology {
+        self.topology
+    }
+
+    pub fn has_mouse(&self) -> bool {
+        self.has_mouse
+    }
+
+    pub fn is_advertising(&self) -> bool {
+        unsafe { self.manager.isAdvertising() }
+    }
+
+    pub fn authorization() -> &'static str {
+        match unsafe { CBManager::authorization_class() } {
+            CBManagerAuthorization::AllowedAlways => "allowed",
+            CBManagerAuthorization::Denied => "denied",
+            CBManagerAuthorization::Restricted => "restricted",
+            CBManagerAuthorization::NotDetermined => "not determined (will prompt)",
+            _ => "unknown",
+        }
+    }
+}

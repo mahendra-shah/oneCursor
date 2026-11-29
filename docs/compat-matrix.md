@@ -1,0 +1,82 @@
+# oneCursor compatibility matrix
+
+Hardware results from real devices. Every cell links back to an observation, not an assumption.
+Spec context: [SPEC.md](../SPEC.md) §1 (research) and §10 (Phase 0 exit criteria).
+
+## Test rig
+
+| Role | Device |
+|---|---|
+| Host | MacBook (Apple Silicon, BCM4387 Bluetooth, LE peripheral role), **macOS 27.2.1**, single 2056×1329 display |
+| Target | iPhone (iOS, AssistiveTouch on), paired via Settings › Bluetooth |
+| Build | oneCursor 0.1.0 MVP, signed with a stable Apple Development identity |
+
+## Results: macOS host → iPhone (2026-11-29)
+
+| # | Question (research risk) | Result | Evidence |
+|---|---|---|---|
+| 1 | Does macOS 27 still let an app publish HID 0x1812 via CoreBluetooth? | ✅ **Yes**, with the 128-bit expanded UUID | `service added: hid ✓`, plus DIS 0x180A and Battery 0x180F, then `advertising ✓` |
+| 2 | Is a 2908 Report Reference descriptor accepted on macOS? | ✅ Yes | No `characteristic build FAILED`; iOS subscribed per report |
+| 3 | Does iPhone pair and bind the HID profile? | ✅ Yes, ~6 s from pairing to subscription | Reads: DIS → HID info → report map; subscribes keyboard, mouse, consumer, battery; writes the LED output report |
+| 4 | Does a composite keyboard+mouse strip Shift on iPhone? ([R] Apple forum 835175) | ✅ **No.** `Hello oneCursor!` typed exactly | User confirmed capitals and `!` correct |
+| 5 | Mouse on iPhone | ✅ Works with AssistiveTouch on (as researched) | Square demo and live pointer |
+| 6 | Reconnect after peripheral restart (the #1 failure for Windows→Android) | ✅ **Automatic, 0.6–0.9 s, 6/6 restarts**, no user action | `link READY` 0.65–0.9 s after every relaunch |
+| 7 | Report-map change on an already-bonded iPhone | ✅ Picked up without re-pairing | New `abs_input` subscribed right after relaunch |
+| 8 | Absolute pointer on iOS ([R] iphone-use) | ✅ Works: 0..32767 maps to the full screen | Entry height carried over; exact return; height mapped back |
+| 9 | Relative-mode return | ⚠️ Works but felt laggy ("jetlag") | The pessimistic estimate overshoots on a 393-pt-wide screen. **Fixed by absolute mode (#8)** |
+| 10 | Pointer smoothness | ⚠️→✅ Jumpy at a 15 ms burst cadence (28 "busy" back-pressure events in ~2,000 reports); **smooth on a phase-locked 30 ms grid** | User A/B; matches the research note that iOS derives acceleration from report arrival rate |
+| 11 | Scroll, typing, media keys | ✅ All work; scroll needed flipping to match macOS natural scrolling (now the default) | User confirmed |
+| 11a | **Clicks with absolute pointer** | ❌→✅ First layout (relative mouse *before* absolute, 7-byte 5-button relative report): button reports were sent and iOS ignored every one. **Fixed** by the layout two independent Mac→iPhone projects verified: keyboard → **absolute pointer → compact 4-byte relative mouse** → consumer (iOS parses collections in order). A click is sent as an absolute report carrying the buttons, then a relative `[buttons,0,0,0]` | Log showed `click: buttons 0b00001` going out with no effect. After the change, tap-to-click, press-click and drag all work |
+| 11b | Tap-to-click timing | ✅ Every click is held ≥ 80 ms on the wire (trackpad taps produce down/up a few ms apart) | Scheduler test `tap_to_click_is_held_long_enough` |
+| 11c | Drag with absolute pointer | ✅ Sent as relative motion with the button held (absolute and relative together would move iOS twice); no edge return mid-drag | User confirmed drag-select works |
+| 11d | Mac trackpad gestures while on the iPhone (Spaces swipe, Mission Control, pinch) | ❌→✅ Leaked to the Mac until the tap captured all event types; gesture types (18–20, 29–34, 37) are now swallowed only while REMOTE | User confirmed the Mac ignores them; stats show thousands of gesture events blocked |
+| 12 | Edge push, cursor park/hide, Ctrl+Option+W, failsafe | ✅ Crossing both ways; Mac cursor hidden/frozen while remote | User confirmed; log shows Edge and Hotkey transitions |
+| 13 | Throughput | ✅ Negotiated update size 512 B (reports are ≤8 B) | `max update 512 B` |
+
+### Host-side gotchas found while testing (real, now handled or documented)
+- **Secure input blocks key capture.** `IsSecureEventInputEnabled()` was true because of a pending keychain dialog (`SecurityAgent`). oneCursor returns to LOCAL whenever secure input is on, so keys can't leak into a local password field.
+- **Ad-hoc signing breaks permissions on every rebuild.** TCC ties Accessibility and Input Monitoring to the code signature. The fix is to sign with a stable identity (`scripts/bundle-macos.sh` does this by default). After switching identity once: `tccutil reset Accessibility dev.onecursor.oneCursor` and `tccutil reset ListenEvent dev.onecursor.oneCursor`, then grant again.
+- **An active (filtering) event tap needs Accessibility _and_ Input Monitoring.** Input Monitoring alone still returns NULL from `CGEventTapCreate`.
+- **Launch through LaunchServices (`open`)**, so permissions attach to oneCursor and not to the terminal or VS Code.
+
+## Not yet tested
+| Target / host | Status |
+|---|---|
+| macOS → iPad, Android phone/tablet, Android TV, another Mac/PC | Next. Android/TV use `--pointer rel` until absolute is verified there |
+| Windows host (WinRT `GattServiceProvider`) | Backend not written yet (spec §6.1) |
+| Linux host (BlueZ) | Backend not written yet (spec §6.3) |
+| iPhone landscape orientation in absolute mode | Needs `--remote-size 852x393` or auto-rotation (companion, v2) |
+| Same-iCloud-account Mac/iPhone quirk ([R] clak) | Not hit on this rig |
+| Multi-display host | Engine logic is unit-tested; not yet tested on hardware |
+
+## Results: macOS host → Android TV (Airtel Xstream Box, Android TV 9) — 2026-11-29
+
+| # | Question | Result | Evidence |
+|---|---|---|---|
+| T1 | Does the TV's *Remotes & Accessories › Add accessory* list oneCursor? | ❌ **No** | User searched; oneCursor never listed |
+| T2 | Why | The TvSettings pairing list filters on **Bluetooth Class of Device**: `majorDeviceClass == PERIPHERAL` and minor class ∈ {pointing, keyboard, joystick, gamepad, remote} (`InputDeviceCriteria.java`, identical on main and android-9.0.0_r1). It does not look at the advertised HID UUID. A Mac reports class *Computer*, and CoreBluetooth only lets apps advertise a local name + service UUIDs — no Appearance, no class override. | AOSP TvSettings source (`BluetoothDeviceCriteria`, `InputDeviceCriteria`, `BluetoothScanner` uses classic `startDiscovery()`) |
+| T3 | Consequence | A **macOS host cannot be paired from Android TV's own UI.** Not a oneCursor bug; the iPhone path is unaffected (iOS does not filter by class). | — |
+
+Ways around it (in order of robustness):
+1. **Bridge dongle** (spec §6.5): an ESP32-S3 / nRF52840 board advertises a real HID Appearance and keyboard/mouse class → shows up in *Add accessory* on every Android TV. Same oneCursor app drives it over USB.
+2. **Linux host** (BlueZ can set Appearance) — works once the Linux backend exists. Windows has the same limitation as macOS.
+3. **One-time pairing via ADB** on the TV (developer options) — experimental; the bond would persist afterwards.
+
+## Results: oneCursor menu-bar app, macOS 27 → iPhone (2026-11-29, product round)
+
+| # | Question | Result | Evidence |
+|---|---|---|---|
+| P1 | Several devices with per-device edge, type and settings | ✅ Registry + per-device routing; new-device dialog; menu edits persist across restarts | Config file; user changed TV→iPhone and Top→Right from the menu |
+| P2 | Crossing feedback | ✅ 5 animations (Portal Glow default), sound, Force Touch haptic all confirmed | User checked each style via Preview and on real crossings |
+| P3 | `Ctrl+Option+N` jump, Open at login, install to /Applications | ✅ All work; permissions carried over to /Applications (same signature + bundle id) | User confirmed; log shows `input capture on` from /Applications |
+| P4 | **Mac Bluetooth off→on (toggle or sleep/wake)** | ❌→✅ **Bug:** services were not republished after `poweredOn`, so a connecting iPhone saw "a Mac with no keyboard" → *"not supported"*, and iOS dropped the accessory. **Fix:** tear down on off/reset, republish on power-on. Verified: iPhone back in 5.8 s with no action | Log: `poweredOff` → `iPhone disconnected` → `poweredOn` → services added → `iPhone connected — ready` |
+| P5 | Advertisement size after the rename | ⚠️→✅ "oneCursor" + 128-bit UUID = 32 bytes (> 31). Now the 16-bit HID UUID (28 bytes); falls back to 128-bit + 8-char name if macOS refuses | macOS accepted the 16-bit form; fresh pairing and recovery used it |
+| P6 | How iOS names the accessory | iPhone lists it under **the Mac's own name**, never "oneCursor". With the same Apple ID, AssistiveTouch also shows the Mac as "Connected" via the iCloud/Continuity link, unrelated to the keyboard pairing | User observation; an iPhone restart cleared iOS's stale accessory state |
+| P7 | Event-tap timeout | ⚠️→✅ macOS disabled the tap once (re-enabled automatically). Cause: feedback (window, sound, haptic) ran inside the tap callback; now deferred to the next run-loop turn | Log line `event tap was disabled by macOS (timeout)`; none since the change |
+| P8 | Crossing animations ported from the HTML playground (`edgewrap_cursor_transition_playground.html`) | ✅ All 5 styles match the playground; colour and size settings work; proximity glow works; crossing stays smooth | User comparison; 17 crossings with 0 event-tap timeouts; 0 % CPU idle |
+| P9 | Memory | ⚠️→✅ Footprint 74 MB after animations → **18–21 MB**: overlay windows (their IOSurface backing buffers) are closed after 3 s idle and recreated on demand. Fresh launch: 14 MB | `footprint`: 58 MB → 18 MB after idle in `onecursor bench-fx` |
+| P10 | CPU while animating (worst case: back-to-back crossings) | CPU shadow-blur convolution was the top cost → replaced by a 3-pass glow stack (no visible change per user); tight per-effect redraw boxes. Sonar 12.1% → 8.9%, Membrane 8.3% → 6.5% of one core *while on screen*; a real crossing animates < 1 s | `bench-fx <style>`; `sample` profile showed `vConvolveCore` + `CA::Transaction::commit` |
+| P11 | CPU while controlling a device | Send timer polled every 2 ms. Now sleeps until the scheduler's next due report (`Scheduler::next_due`; equivalence-tested against 1 ms polling): **3.2–3.9% → 1.5–2.0% CPU, ~510 → 10–14 wakeups/s**, feel unchanged | Per-session log lines (`session: … CPU …, wakeups/s`), 2 sessions each, user confirmed feel |
+| P12 | Latency, input → report handed to Bluetooth (per-session p50/p95 in the log and Diagnostics) | **Pointer: p50 25 ms, p95 57–58 ms.** Pointer motion goes out on the 30 ms grid. The figure is taken from the *oldest* input in each batch, so p50 sits near the full 30 ms and p95 means one slot was missed. **Keys and clicks: p50 0 ms** (sent at once). Their p95 of 77 ms is a tap release waiting out the deliberate 80 ms minimum hold iOS needs to register a click, not a delay. The radio adds about 1 connection interval (≈15–30 ms) on top, so end to end the pointer is about 40–55 ms typical | 1 full session (21.8 s, n=147 motion, 8 key/click) + 3 short ones, all p50 25 ms |
+
+Lessons for the Windows/Linux backends: always handle the radio going away (republish on power-on); keep everything slow out of the input-hook callback; tell users which name the host will display.

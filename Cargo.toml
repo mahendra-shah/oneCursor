@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/oc-hid", "crates/oc-engine", "crates/oc-config", "crates/oc-macos", "apps/onecursor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+oc-hid = { path = "crates/oc-hid" }
+oc-engine = { path = "crates/oc-engine" }
+oc-config = { path = "crates/oc-config" }
+oc-macos = { path = "crates/oc-macos" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

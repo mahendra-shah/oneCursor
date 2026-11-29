@@ -1,0 +1,5 @@
+[package]
+name = "oc-hid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

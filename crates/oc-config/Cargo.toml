@@ -1,0 +1,11 @@
+[package]
+name = "oc-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "oneCursor settings and device registry (cross-platform)"
+
+[dependencies]
+oc-engine.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1"

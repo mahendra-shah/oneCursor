@@ -1,0 +1,15 @@
+[package]
+name = "onecursor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "oneCursor MVP: turn this computer into a Bluetooth LE keyboard + mouse for phones, tablets and PCs"
+
+[dependencies]
+oc-hid.workspace = true
+oc-engine.workspace = true
+oc-config.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oc-macos.workspace = true
+objc2-foundation = "0.3"

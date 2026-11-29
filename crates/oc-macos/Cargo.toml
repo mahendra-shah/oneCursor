@@ -1,0 +1,15 @@
+[package]
+name = "oc-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "macOS backends for oneCursor: CoreBluetooth HID peripheral, CGEventTap capture, cursor control"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oc-hid.workspace = true
+oc-engine.workspace = true
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-foundation = "0.3"
+objc2-core-bluetooth = { version = "0.3", features = ["dispatch2"] }
+objc2-app-kit = "0.3"
+objc2-service-management = "0.3"
