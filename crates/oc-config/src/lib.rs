@@ -3,7 +3,11 @@
 //!
 //! A device is remembered by its Bluetooth peer id (CoreBluetooth central UUID on
 //! macOS, the BT address on Windows/Linux). Each device has a kind (which decides
-//! how it is driven), an assigned screen edge, and a few per-device preferences.
+//! how it is driven), a placement and a few per-device preferences.
+//!
+//! Placement: an edge, the share of that edge it covers (`span`, so several devices
+//! can share an edge), and optionally a `parent` — an iPhone/iPad it sits beside
+//! instead of the Mac (the edge is then that device's side).
 
 use oc_engine::{Side, Target, TargetId, TargetMode};
 use serde::{Deserialize, Serialize};
@@ -76,6 +80,32 @@ impl Edge {
             Edge::Bottom => "Bottom",
         }
     }
+
+    /// "Top half", "Middle third", … for a span on this edge.
+    pub fn span_label(self, span: [f64; 2]) -> String {
+        let (a, b) = if matches!(self, Edge::Left | Edge::Right) { ("Top", "Bottom") } else { ("Left", "Right") };
+        match SPANS.iter().position(|s| (s[0] - span[0]).abs() < 1e-3 && (s[1] - span[1]).abs() < 1e-3) {
+            Some(0) => "Whole edge".into(),
+            Some(1) => format!("{a} half"),
+            Some(2) => format!("{b} half"),
+            Some(3) => format!("{a} third"),
+            Some(4) => "Middle third".into(),
+            Some(5) => format!("{b} third"),
+            _ => format!("{:.0}–{:.0} %", span[0] * 100.0, span[1] * 100.0),
+        }
+    }
+}
+
+/// Placement presets offered in the UI (fractions along the edge).
+pub const SPANS: [[f64; 2]; 6] =
+    [[0.0, 1.0], [0.0, 0.5], [0.5, 1.0], [0.0, 1.0 / 3.0], [1.0 / 3.0, 2.0 / 3.0], [2.0 / 3.0, 1.0]];
+
+fn whole() -> [f64; 2] {
+    [0.0, 1.0]
+}
+
+fn overlaps(a: [f64; 2], b: [f64; 2]) -> bool {
+    a[0] < b[1] - 1e-6 && b[0] < a[1] - 1e-6
 }
 
 /// How a TV is driven: an on-screen mouse cursor, or remote-style navigation.
@@ -110,6 +140,12 @@ pub struct Device {
     /// iPhone/iPad held sideways (absolute mapping uses landscape dimensions).
     #[serde(default)]
     pub landscape: bool,
+    /// Share of the edge this device covers, as fractions along it.
+    #[serde(default = "whole")]
+    pub span: [f64; 2],
+    /// Sits beside this iPhone/iPad instead of the Mac; `edge` is then its side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<TargetId>,
 }
 
 impl Device {
@@ -139,6 +175,8 @@ impl Device {
             _ => 1400.0,
         };
         t.tv_buttons = self.kind == DeviceKind::AndroidTv;
+        t.span = (self.span[0], self.span[1]);
+        t.parent = self.parent;
         t
     }
 
@@ -311,7 +349,7 @@ impl Settings {
         let id = self.devices.iter().map(|d| d.id).max().unwrap_or(0) + 1;
         let edge = Edge::ALL
             .into_iter()
-            .find(|e| !self.devices.iter().any(|d| d.edge == *e))
+            .find(|e| !self.devices.iter().any(|d| d.parent.is_none() && d.edge == *e))
             .unwrap_or(Edge::Right);
         self.devices.push(Device {
             id,
@@ -323,21 +361,88 @@ impl Settings {
             invert_scroll: false,
             tv_control: TvControl::default(),
             landscape: false,
+            span: whole(),
+            parent: None,
         });
         id
     }
 
-    /// Assign an edge; a device already on that edge takes this one's old edge (swap).
+    /// Assign an edge. A device already there whose span overlaps this one's takes
+    /// this one's old edge (swap); devices on other parts of the edge stay put.
     pub fn set_edge(&mut self, id: TargetId, edge: Edge) {
-        let Some(old) = self.by_id(id).map(|d| d.edge) else { return };
+        let Some((old, span, parent)) = self.by_id(id).map(|d| (d.edge, d.span, d.parent)) else { return };
         for d in self.devices.iter_mut() {
-            if d.id != id && d.edge == edge {
+            if d.id != id && d.parent == parent && d.edge == edge && overlaps(d.span, span) {
                 d.edge = old;
             }
         }
         if let Some(d) = self.by_id_mut(id) {
             d.edge = edge;
         }
+    }
+
+    /// Set which part of its edge a device covers. A neighbour on the same edge that
+    /// would overlap takes this device's old span (swap).
+    pub fn set_span(&mut self, id: TargetId, span: [f64; 2]) {
+        let Some((edge, old, parent)) = self.by_id(id).map(|d| (d.edge, d.span, d.parent)) else { return };
+        for d in self.devices.iter_mut() {
+            if d.id != id && d.parent == parent && d.edge == edge && overlaps(d.span, span) {
+                d.span = old;
+            }
+        }
+        if let Some(d) = self.by_id_mut(id) {
+            d.span = span;
+        }
+    }
+
+    /// Attach a device beside another (iPhone/iPad), or back to the Mac with `None`.
+    /// Returns false (and changes nothing) if that would be invalid or circular.
+    pub fn set_parent(&mut self, id: TargetId, parent: Option<TargetId>) -> bool {
+        if let Some(p) = parent
+            && !self.attach_candidates(id).contains(&p)
+        {
+            return false;
+        }
+        let Some(d) = self.by_id(id) else { return false };
+        // Keep the current side unless something already covers it there.
+        let (span, keep) = (d.span, d.edge);
+        let taken = |e: Edge| self.devices.iter().any(|o| o.id != id && o.parent == parent && o.edge == e && overlaps(o.span, span));
+        let edge = if taken(keep) { Edge::ALL.into_iter().find(|e| !taken(*e)).unwrap_or(keep) } else { keep };
+        let d = self.by_id_mut(id).expect("checked");
+        d.parent = parent;
+        d.edge = edge;
+        true
+    }
+
+    /// Devices this one can be attached beside: iPhones/iPads other than itself and
+    /// anything already attached (directly or not) to it.
+    pub fn attach_candidates(&self, id: TargetId) -> Vec<TargetId> {
+        self.devices
+            .iter()
+            .filter(|p| p.id != id && p.is_ios() && !self.descends_from(p.id, id))
+            .map(|p| p.id)
+            .collect()
+    }
+
+    /// True if `id` sits (directly or through others) beside `ancestor`.
+    fn descends_from(&self, id: TargetId, ancestor: TargetId) -> bool {
+        let mut cur = self.by_id(id).and_then(|d| d.parent);
+        for _ in 0..=self.devices.len() {
+            match cur {
+                None => return false,
+                Some(p) if p == ancestor => return true,
+                Some(p) => cur = self.by_id(p).and_then(|d| d.parent),
+            }
+        }
+        true // a loop: treat as related
+    }
+
+    /// The parent as the engine should see it: dropped if missing, not an
+    /// iPhone/iPad, or circular (the device then falls back to the Mac's edge).
+    fn valid_parent(&self, d: &Device) -> Option<TargetId> {
+        let p = d.parent?;
+        let pd = self.by_id(p)?;
+        (p != d.id && pd.is_ios() && !self.descends_from(p, d.id)).then_some(p)
     }
 
     /// Set the kind; a still-default name follows the kind ("Device 2" → "iPhone").
@@ -357,14 +462,41 @@ impl Settings {
                 d.name = n;
             }
         }
+        if !matches!(kind, DeviceKind::Iphone | DeviceKind::Ipad) {
+            self.detach_children(id);
+        }
     }
 
     pub fn forget(&mut self, id: TargetId) {
         self.devices.retain(|d| d.id != id);
+        self.detach_children(id);
+    }
+
+    /// Devices that sat beside `id` move back to the Mac's edge.
+    fn detach_children(&mut self, id: TargetId) {
+        for d in self.devices.iter_mut().filter(|d| d.parent == Some(id)) {
+            d.parent = None;
+        }
     }
 
     pub fn targets(&self) -> Vec<Target> {
-        self.devices.iter().map(Device::target).collect()
+        self.devices
+            .iter()
+            .map(|d| {
+                let mut t = d.target();
+                t.parent = self.valid_parent(d);
+                t
+            })
+            .collect()
+    }
+
+    /// "Right edge", "Right edge · top half", "Right of iPhone" — for menus and logs.
+    pub fn placement_label(&self, d: &Device) -> String {
+        let part = if d.span == whole() { String::new() } else { format!(" · {}", d.edge.span_label(d.span).to_lowercase()) };
+        match self.valid_parent(d).and_then(|p| self.by_id(p)) {
+            Some(p) => format!("{} of {}{part}", d.edge.label(), p.name),
+            None => format!("{} edge{part}", d.edge.label()),
+        }
     }
 
     fn unique_name(&self, kind: DeviceKind, own_id: TargetId) -> String {
@@ -380,6 +512,66 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn three_ios() -> Settings {
+        let mut s = Settings::default();
+        for p in ["a", "b", "c"] {
+            let id = s.register(p);
+            s.set_kind(id, DeviceKind::Iphone);
+        }
+        s
+    }
+
+    #[test]
+    fn devices_share_an_edge_when_their_spans_do_not_overlap() {
+        let mut s = three_ios();
+        s.set_span(1, SPANS[1]); // device 1: right edge, top half
+        s.set_edge(2, Edge::Right);
+        assert_eq!(s.by_id(1).unwrap().edge, Edge::Left, "whole-edge device 2 overlaps device 1 → they swap edges");
+        s.set_edge(1, Edge::Right);
+        s.set_span(2, SPANS[2]);
+        s.set_edge(2, Edge::Right);
+        let (d1, d2) = (s.by_id(1).unwrap(), s.by_id(2).unwrap());
+        assert_eq!((d1.edge, d2.edge), (Edge::Right, Edge::Right), "top half + bottom half share the edge");
+        s.set_span(2, SPANS[1]);
+        assert_eq!(s.by_id(1).unwrap().span, SPANS[2], "taking the other's half swaps halves");
+    }
+
+    #[test]
+    fn parents_must_be_ios_and_never_circular() {
+        let mut s = three_ios();
+        assert!(s.set_parent(2, Some(1)));
+        assert!(s.set_parent(3, Some(2)));
+        assert!(!s.set_parent(1, Some(3)), "1 → 3 → 2 → 1 would be a loop");
+        assert!(!s.set_parent(1, Some(1)));
+        s.set_kind(2, DeviceKind::Android);
+        assert_eq!(s.by_id(3).unwrap().parent, None, "an Android can't lead onward: its children return to the Mac");
+        assert!(!s.set_parent(3, Some(2)));
+        s.forget(1);
+        assert_eq!(s.by_id(2).unwrap().parent, None, "forgetting a parent frees its children");
+    }
+
+    #[test]
+    fn engine_never_sees_an_invalid_parent() {
+        let mut s = three_ios();
+        s.devices[1].parent = Some(9); // hand-edited file pointing nowhere
+        s.devices[2].parent = Some(3); // and one pointing at itself
+        let t = s.targets();
+        assert_eq!((t[1].parent, t[2].parent), (None, None));
+    }
+
+    #[test]
+    fn placement_round_trips_and_old_files_still_load() {
+        let mut s = three_ios();
+        s.set_span(2, SPANS[4]);
+        assert!(s.set_parent(2, Some(1)));
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.placement_label(back.by_id(2).unwrap()), "Left of iPhone · middle third");
+        let old = "[[devices]]\nid = 1\npeer = \"p\"\nname = \"iPhone\"\nkind = \"iphone\"\nedge = \"right\"\n";
+        let s = Settings::from_toml(old).unwrap();
+        assert_eq!((s.devices[0].span, s.devices[0].parent), ([0.0, 1.0], None));
+    }
 
     #[test]
     fn register_assigns_ids_and_free_edges() {

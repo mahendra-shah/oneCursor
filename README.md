@@ -31,8 +31,10 @@ When the pointer crosses a screen edge you've assigned to a device, your Mac's k
 ## Features
 
 **Control**
-- **Edge-warp:** each device gets its own screen edge (left, right, top or bottom). On iPhone and iPad the pointer appears at the matching height, both on the way in and on the way back.
-- **Several devices at once,** each on its own edge with its own pointer speed, scroll direction and orientation.
+- **Edge-warp:** each device sits on an edge of your screen (left, right, top or bottom). On iPhone and iPad the pointer appears at the matching height, both on the way in and on the way back.
+- **Several devices at once,** each with its own pointer speed, scroll direction and orientation.
+- **Share an edge:** a device can cover the whole edge, half of it or a third, so a phone and a tablet can both sit on your right.
+- **Chain devices:** put a device beside an iPhone or iPad instead of beside the Mac. The pointer flows Mac → iPhone → iPad and back without returning to the Mac in between. Chains continue only from iPhone and iPad, where oneCursor knows exactly where the pointer is.
 - **Full input:** typing (by physical key position, so the device's own keyboard layout applies), click, tap-to-click, drag, scroll, and media/volume keys.
 - **Shortcuts:**
 
@@ -88,20 +90,6 @@ The script builds a release binary, bundles and signs `oneCursor.app`, installs 
 
 You can change everything later from the menu bar icon › **Settings…**
 
-## Performance
-
-All figures below were measured on hardware, a Mac controlling an iPhone. Details are in the [compatibility matrix](docs/compat-matrix.md).
-
-| Metric | Result |
-|---|---|
-| Memory | 14 MB at launch, 18–21 MB after animations |
-| CPU while controlling a device | 1.4–2.0 % of one core, about 5–14 wakeups/s |
-| CPU while idle | ~0 % |
-| Pointer latency (input → handed to Bluetooth) | p50 25 ms / p95 58 ms |
-| Key press latency (input → handed to Bluetooth) | ~0 ms |
-
-The Bluetooth link adds one connection interval on top of these figures, about 15–30 ms on iPhone. Pointer motion is sent on a fixed 30 ms grid, which iOS needs to move the pointer smoothly. Taps are held for at least 80 ms so iOS registers them as clicks. Open *Permissions & diagnostics…* to see the latency of your own latest session.
-
 ## Architecture
 
 ```
@@ -113,6 +101,7 @@ crates/oc-macos    CoreBluetooth peripheral, CGEventTap capture, cursor control,
                    settings window, Core Graphics animations, login item
 apps/onecursor     the application
 scripts/           bundle, sign, install, run, icon generation
+design/            interactive mockups of the arrange window (open in a browser)
 ```
 
 The engine is pure logic with no OS dependencies: it turns input events into HID reports and edge transitions. Each platform crate supplies only input capture, cursor control and the Bluetooth peripheral, which is what makes Windows and Linux hosts a backend-only job.
@@ -136,6 +125,7 @@ target/release/onecursor --help               # all options
 
 - **macOS host only for now.** Windows and Linux backends are next.
 - **Android TV can't pair with a Mac host.** Its pairing screen lists only devices whose Bluetooth class is keyboard/mouse, which macOS can't present. A Linux host or a small USB bridge dongle will cover it (see the [matrix](docs/compat-matrix.md)).
+- **Placement is set from menus and Settings for now.** A visual arrange window, where you drag devices to where they sit, is designed ([design/instrument.html](design/instrument.html)) but not built yet.
 - **iPhone/iPad orientation** is a manual per-device setting. There is no rotation signal without an app on the device.
 - **Trackpad gestures** are blocked rather than translated while on an iPhone. iOS has no gesture HID; iPad trackpad passthrough is planned.
 
@@ -144,10 +134,99 @@ target/release/onecursor --help               # all options
 - [x] macOS host with iPhone/iPad and Android support
 - [x] Multi-device edge assignment, crossing animations, settings window
 - [x] Memory and CPU optimisation; latency measurement
+- [x] Shared edges and device-to-device chaining
+- [ ] Visual arrange window (drag devices to where they sit)
 - [ ] Linux host (BlueZ), which also unlocks Android TV
 - [ ] Windows host
 - [ ] USB bridge dongle (ESP32-S3 / nRF52840) for TVs and locked-down hosts
 - [ ] iPad trackpad gesture passthrough
+
+## How it works
+
+Every keystroke and pointer movement takes one short path. Nothing on it polls, and nothing slow (drawing, sound, disk) runs on it.
+
+```mermaid
+flowchart LR
+    IN(["⌨️ 🖱️<br/>Your keyboard<br/>and trackpad"]):::you
+    subgraph MAC ["Your Mac · oneCursor (one process)"]
+        direction LR
+        TAP["<b>Input capture</b><br/>CGEventTap<br/><i>&lt; 1 ms</i>"]:::hot
+        ENG["<b>Engine</b><br/>edge state machine,<br/>key ownership<br/><i>pure Rust, &lt; 1 ms</i>"]:::hot
+        SCH["<b>Scheduler</b><br/>30 ms motion grid,<br/>coalescing, click holds<br/><i>sleeps until due</i>"]:::hot
+        BLE["<b>Bluetooth HID</b><br/>CoreBluetooth<br/>peripheral"]:::hot
+        CUR["Cursor control<br/>park / restore"]:::cold
+        FX["Feedback<br/>animation · sound · haptic<br/><i>deferred, off the input path</i>"]:::cold
+        TAP --> ENG --> SCH --> BLE
+        ENG -. "on crossing" .-> CUR
+        ENG -. "on crossing" .-> FX
+    end
+    DEV(["📱 iPhone · iPad · Android<br/><i>no app installed</i>"]):::you
+    IN --> TAP
+    BLE == "BLE link<br/>+1 connection interval<br/>≈ 15–30 ms" ==> DEV
+
+    classDef you fill:#f6f2ea,stroke:#6f685c,color:#2b2924
+    classDef hot fill:#1f3a5f,stroke:#1f3a5f,color:#ffffff
+    classDef cold fill:#ffffff,stroke:#9a9284,color:#2b2924,stroke-dasharray:4 3
+    style MAC fill:#fbf9f4,stroke:#c9c0b0,color:#2b2924
+```
+
+Control moves between the Mac and a device through one small state machine. Every way out of *On a device* releases all held keys and buttons first, which is why nothing gets stuck.
+
+```mermaid
+%%{init: {"theme": "neutral"}}%%
+stateDiagram-v2
+    direction LR
+    [*] --> OnMac
+    OnMac: On the Mac
+    OnDevice: On a device
+    OnMac --> OnDevice: push past its edge,<br/>or ⌃⌥1…9
+    OnDevice --> OnMac: push back across the edge,<br/>⌃⌥ same number, or Left ⌃ ×3
+    OnDevice --> OnMac: disconnect · sleep · lock ·<br/>secure input · Bluetooth reset · quit
+    note right of OnDevice
+        Every exit releases all keys
+        and buttons before control returns.
+        Proven by a 4,000-case property test.
+    end note
+```
+
+## System footprint
+
+oneCursor is built to be negligible on your hardware: one small native process with no helpers, no network access, and nothing running unless there's input to send. All figures were measured on a MacBook Pro (macOS 27) controlling an iPhone. Method and raw results are in the [compatibility matrix](docs/compat-matrix.md) (rows P9–P12).
+
+| | Measured | How |
+|---|---|---|
+| **Install size** | 1.7 MB app (1.1 MB binary) | `du`. Native Rust; no bundled runtime or frameworks |
+| **Memory at launch** | 14 MB | `footprint` |
+| **Memory after heavy use** | 18–27 MB | after many animated crossings and opening Settings. Animation windows are released 3 s after each crossing |
+| **CPU while idle** | ~0 % | nothing polls; the process sleeps on the run loop |
+| **CPU while controlling a device** | 1.4–2.0 % of one core | per-session `getrusage`, logged on return |
+| **Timer wakeups while controlling** | 5–14 per second | was ~510/s before the scheduler learned to sleep until the next due report |
+| **CPU while an animation plays** | 6.5–8.9 % of one core, for < 1 s | `onecursor bench-fx`, worst case of back-to-back crossings |
+| **Pointer latency** | p50 25 ms · p95 58 ms | input → report handed to Bluetooth, per session |
+| **Key and click latency** | ~0 ms | sent immediately. A tap's release waits out the 80 ms hold iOS needs to count a click |
+| **Network** | none | no networking code. Nothing leaves the Mac except the Bluetooth link to your own devices |
+| **Background processes** | 1 | no daemons, no helper tools, no kernel extensions |
+
+Where a pointer movement's time goes, end to end:
+
+```mermaid
+%%{init: {"theme": "neutral"}}%%
+sequenceDiagram
+    autonumber
+    participant H as Your hand
+    participant M as oneCursor (Mac)
+    participant R as Bluetooth radio
+    participant P as iPhone
+    H->>M: move the trackpad
+    Note over M: capture + engine: under 1 ms
+    Note over M: wait for the next 30 ms slot<br/>(smooth motion on iOS): 0–30 ms
+    M->>R: report handed over (p50 25 ms from input)
+    Note over R: next connection event: ≈ 15–30 ms
+    R->>P: HID report
+    Note over P: pointer moves
+```
+
+You can check your own numbers at any time: **Permissions & diagnostics…** in the menu bar shows the latency of your latest session, and every session writes a `session:` line (time, CPU, wakeups, latency) to `~/Library/Logs/oneCursor.log`.
 
 ## License
 

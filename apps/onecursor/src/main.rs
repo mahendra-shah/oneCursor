@@ -58,7 +58,7 @@ macro_rules! log {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use oc_config::{Accent, Animation, DeviceKind, Edge, Settings, TvControl};
+    use oc_config::{Accent, Animation, DeviceKind, Edge, SPANS, Settings, TvControl};
     use oc_engine::{Command, Config, Engine, Point, Rect, Scheduler, TargetId, Verdict};
     use oc_hid::descriptor::Topology;
     use oc_hid::keymap::us_ascii_to_usage;
@@ -198,6 +198,10 @@ usage: onecursor [doctor|advertise|demo] [options]
     const A_ACCENT: u32 = 31;
     const A_SIZE: u32 = 32;
     const A_SETTINGS: u32 = 33;
+    /// Which part of its edge a device covers (index into `SPANS`).
+    const A_SPAN: u32 = 34;
+    /// Beside the Mac (0) or beside the n-th attach candidate (n + 1).
+    const A_ATTACH: u32 = 35;
     const SIZES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
     /// The seam starts glowing when the pointer is this close to a device edge.
     const PROXIMITY_PX: f64 = 110.0;
@@ -644,6 +648,22 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                         self.cross_feedback(false, restore, target);
                         self.update_icon();
                     }
+                    Command::SwitchRemote { from, to } => {
+                        // Straight from one device to the next (chained placement); the Mac
+                        // cursor stays parked. Releases for `from` were queued just before.
+                        self.route = Some(to);
+                        log!("→ {} (from {})", self.name_of(to), self.name_of(from));
+                        let f = self.settings.feedback.clone();
+                        runloop::after(0.0, move || {
+                            if f.sound {
+                                feedback::play_sound("Pop");
+                            }
+                            if f.haptic {
+                                feedback::haptic();
+                            }
+                        });
+                        self.update_icon();
+                    }
                     hid => {
                         let target = if self.mode == Mode::App { self.route } else { Some(BROADCAST) };
                         let Some(t) = target else { continue };
@@ -743,7 +763,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 self.settings
                     .devices
                     .iter()
-                    .filter(|dev| self.engine.is_linked(dev.id))
+                    .filter(|dev| self.engine.is_linked(dev.id) && self.engine.covers(dev.id, pos))
                     .map(|dev| {
                         let side = dev.edge.side();
                         let dist = match side {
@@ -922,7 +942,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         fn on_form(&mut self, t: u32, value: f64) -> Option<Deferred> {
             let (action, id, val) = untag(t);
             let val = match action {
-                A_EDGE | A_KIND | A_TV | A_SPEED | A_STYLE | A_ACCENT | A_SIZE => value.round().max(0.0) as usize,
+                A_EDGE | A_KIND | A_TV | A_SPEED | A_STYLE | A_ACCENT | A_SIZE | A_SPAN | A_ATTACH => value.round().max(0.0) as usize,
                 _ => val,
             };
             self.on_menu(tag(action, id, val))
@@ -963,6 +983,22 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 }
                 row.push(Control::Button { title: "Forget".into(), tag: tag(A_FORGET, d.id, 0) });
                 rows.push(FormRow::Row(row));
+                let candidates = self.settings.attach_candidates(d.id);
+                let mut beside = vec!["Beside this Mac".to_string()];
+                beside.extend(candidates.iter().filter_map(|c| self.settings.by_id(*c)).map(|p| format!("Beside {}", p.name)));
+                rows.push(FormRow::Row(vec![
+                    Control::Label { text: "      Position".into(), bold: false },
+                    Control::Popup {
+                        items: beside,
+                        selected: d.parent.and_then(|p| candidates.iter().position(|c| *c == p)).map_or(0, |i| i + 1),
+                        tag: tag(A_ATTACH, d.id, 0),
+                    },
+                    Control::Popup {
+                        items: SPANS.iter().map(|s| d.edge.span_label(*s)).collect(),
+                        selected: SPANS.iter().position(|s| *s == d.span).unwrap_or(0),
+                        tag: tag(A_SPAN, d.id, 0),
+                    },
+                ]));
                 if d.kind == DeviceKind::AndroidTv {
                     rows.push(FormRow::Row(vec![
                         Control::Label { text: "      TV control".into(), bold: false },
@@ -1028,6 +1064,15 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     self.run_engine(|e, now, out| e.enter_target(now, id, pos, out));
                 }
                 A_EDGE => self.reconfigure(id, |s| s.set_edge(id, EDGES[val.min(3)])),
+                A_SPAN => self.reconfigure(id, |s| s.set_span(id, SPANS[val.min(SPANS.len() - 1)])),
+                A_ATTACH => {
+                    let parent = if val == 0 { None } else { self.settings.attach_candidates(id).get(val - 1).copied() };
+                    if val == 0 || parent.is_some() {
+                        self.reconfigure(id, |s| {
+                            s.set_parent(id, parent);
+                        });
+                    }
+                }
                 A_KIND => self.reconfigure(id, |s| s.set_kind(id, DeviceKind::ALL[val.min(DeviceKind::ALL.len() - 1)])),
                 A_TV => self.reconfigure(id, |s| {
                     if let Some(d) = s.by_id_mut(id) {
@@ -1154,11 +1199,28 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     MenuEntry::Separator,
                     MenuEntry::Submenu {
                         title: "Position".into(),
-                        entries: EDGES
-                            .iter()
-                            .enumerate()
-                            .map(|(i, e)| MenuEntry::check(format!("{} edge", e.label()), tag(A_EDGE, d.id, i), d.edge == *e))
-                            .collect(),
+                        entries: {
+                            let mut p: Vec<MenuEntry> = EDGES
+                                .iter()
+                                .enumerate()
+                                .map(|(i, e)| MenuEntry::check(format!("{} edge", e.label()), tag(A_EDGE, d.id, i), d.edge == *e))
+                                .collect();
+                            p.push(MenuEntry::Separator);
+                            p.extend(
+                                SPANS
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, s)| MenuEntry::check(d.edge.span_label(*s), tag(A_SPAN, d.id, i), d.span == *s)),
+                            );
+                            p.push(MenuEntry::Separator);
+                            p.push(MenuEntry::check("Beside this Mac", tag(A_ATTACH, d.id, 0), d.parent.is_none()));
+                            for (i, c) in self.settings.attach_candidates(d.id).iter().enumerate() {
+                                if let Some(pd) = self.settings.by_id(*c) {
+                                    p.push(MenuEntry::check(format!("Beside {}", pd.name), tag(A_ATTACH, d.id, i + 1), d.parent == Some(*c)));
+                                }
+                            }
+                            p
+                        },
                     },
                     MenuEntry::Submenu {
                         title: "Device type".into(),
@@ -1192,7 +1254,10 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 sub.push(MenuEntry::check("Reverse scrolling", tag(A_SCROLL, d.id, 0), d.invert_scroll));
                 sub.push(MenuEntry::Separator);
                 sub.push(MenuEntry::item("Forget this device", tag(A_FORGET, d.id, 0)));
-                v.push(MenuEntry::Submenu { title: format!("{dot} {} — {}{shortcut}", d.name, d.edge.label()), entries: sub });
+                v.push(MenuEntry::Submenu {
+                    title: format!("{dot} {} — {}{shortcut}", d.name, self.settings.placement_label(d)),
+                    entries: sub,
+                });
             }
             v.push(MenuEntry::Separator);
             v.push(MenuEntry::item("How to add a device…", tag(A_HELP, 0, 0)));
@@ -1257,10 +1322,10 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             }
             for d in &self.settings.devices {
                 s.push_str(&format!(
-                    "  {} — {}, {} edge, {}\n",
+                    "  {} — {}, {}, {}\n",
                     d.name,
                     d.kind.label(),
-                    d.edge.label(),
+                    self.settings.placement_label(d),
                     if self.engine.is_linked(d.id) { "connected" } else { "not connected" }
                 ));
             }
@@ -1373,6 +1438,22 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         if o.mode == Mode::BenchFx {
             crate::bench_fx(mtm);
             return;
+        }
+        // One oneCursor at a time: two copies would both capture the keyboard, both
+        // advertise over Bluetooth and both put an icon in the menu bar. The lock is
+        // released by the OS when the process ends, however it ends.
+        let lock_path = settings_path().with_file_name("instance.lock");
+        let _ = std::fs::create_dir_all(lock_path.parent().unwrap_or(std::path::Path::new("/tmp")));
+        match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) {
+            Ok(f) => match f.try_lock() {
+                Ok(()) => std::mem::forget(f),
+                Err(_) => {
+                    log!("another oneCursor is already running — this copy exits");
+                    eprintln!("oneCursor is already running (see the menu bar).");
+                    return;
+                }
+            },
+            Err(e) => log!("instance lock unavailable ({e}); continuing"),
         }
 
         let settings_path = settings_path();

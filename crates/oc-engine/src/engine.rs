@@ -11,8 +11,14 @@
 //! either side.
 //!
 //! Routing contract for the caller: HID commands always belong to the target
-//! named by the most recent `EnterRemote`, up to and including the releases
-//! emitted just before the matching `ExitRemote`.
+//! named by the most recent `EnterRemote` or `SwitchRemote`, up to and including
+//! the releases emitted just before the next `SwitchRemote` or `ExitRemote`.
+//!
+//! Placement: a target covers a `span` (fraction) of the edge it is attached to,
+//! so several targets can share one edge. A target is attached either to the
+//! local desktop's outer edge or, when `parent` is set, to a side of another
+//! (absolute-mode) target — pushing past that side hops straight across, and
+//! pushing back returns to the parent, without ever showing the local cursor.
 
 use crate::geometry::{Point, Rect, Side};
 use oc_hid::usage::{consumer, key};
@@ -50,6 +56,16 @@ pub enum EnterReason {
     Manual,
 }
 
+/// Where a motion step leads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hop {
+    Stay,
+    /// Back toward the anchor: the parent device, or the local screen.
+    Back,
+    /// Into a chained child (slot) at `along` (0..1) of its attach side.
+    Into(usize, f64),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitReason {
     Edge,
@@ -69,6 +85,10 @@ pub enum Command {
     EnterRemote { park: Point, via: EnterReason, target: TargetId },
     /// Show the local cursor again at `restore`; routing to `target` ends.
     ExitRemote { restore: Point, reason: ExitReason, target: TargetId },
+    /// Control moves straight from one device to another (chained placement). The
+    /// local cursor stays hidden; HID now routes to `to`. Everything held on `from`
+    /// was released by the commands just before this one.
+    SwitchRemote { from: TargetId, to: TargetId },
     Keyboard(KeyboardReport),
     /// Scaled relative motion in HID counts (scheduler packs/coalesces).
     Motion { dx: i32, dy: i32 },
@@ -108,12 +128,66 @@ pub struct Target {
     pub remote_depth: f64,
     /// Relative mode: right click → Back, middle → Home (TVs ignore those buttons).
     pub tv_buttons: bool,
+    /// Share of the attach edge this target covers, as fractions 0..=1 along it
+    /// (top→bottom on left/right edges, left→right on top/bottom edges).
+    pub span: (f64, f64),
+    /// `None`: attached to the local desktop's outer `edge`. `Some(p)`: attached to
+    /// side `edge` of target `p`. Only absolute-mode parents lead onward, because
+    /// only there is the pointer position exact.
+    pub parent: Option<TargetId>,
 }
 
 impl Target {
     pub fn new(id: TargetId, edge: Side, mode: TargetMode) -> Self {
-        Self { id, edge, mode, sensitivity: 1.0, scroll_scale: 1.0, remote_depth: 1400.0, tv_buttons: false }
+        Self {
+            id,
+            edge,
+            mode,
+            sensitivity: 1.0,
+            scroll_scale: 1.0,
+            remote_depth: 1400.0,
+            tv_buttons: false,
+            span: (0.0, 1.0),
+            parent: None,
+        }
     }
+}
+
+fn span_hit(span: (f64, f64), f: f64) -> bool {
+    f >= span.0 - 1e-9 && f <= span.1 + 1e-9
+}
+
+/// Fraction along the parent's side → fraction along the child's own side.
+fn to_child(span: (f64, f64), f: f64) -> f64 {
+    let len = span.1 - span.0;
+    if len < 1e-9 { 0.5 } else { ((f - span.0) / len).clamp(0.0, 1.0) }
+}
+
+/// Fraction along the child's side → fraction along the parent's side.
+fn to_parent(span: (f64, f64), f: f64) -> f64 {
+    span.0 + f.clamp(0.0, 1.0) * (span.1 - span.0)
+}
+
+fn vertical(side: Side) -> bool {
+    matches!(side, Side::Left | Side::Right)
+}
+
+/// Absolute position on `side` of a w×h target screen, `along` 0..1 down/across it.
+fn side_pos(side: Side, along: f64, w: f64, h: f64) -> (f64, f64) {
+    let (mx, my) = ((w - 1.0).max(0.0), (h - 1.0).max(0.0));
+    let a = along.clamp(0.0, 1.0);
+    match side {
+        Side::Left => (0.0, a * my),
+        Side::Right => (mx, a * my),
+        Side::Top => (a * mx, 0.0),
+        Side::Bottom => (a * mx, my),
+    }
+}
+
+/// Where `abs` sits along `side` of a w×h target screen (0..1).
+fn along_on(side: Side, abs: (f64, f64), w: f64, h: f64) -> f64 {
+    let (mx, my) = ((w - 1.0).max(1.0), (h - 1.0).max(1.0));
+    if vertical(side) { (abs.1 / my).clamp(0.0, 1.0) } else { (abs.0 / mx).clamp(0.0, 1.0) }
 }
 
 /// Global tuning shared by all targets.
@@ -222,6 +296,10 @@ pub struct Engine {
     fling: f64,
     fling_ms: f64,
     last_exit_ms: f64,
+    /// Fraction along the attach side where the active target was entered.
+    entry_along: f64,
+    /// Which side of the active absolute target the push accumulator is filling.
+    push_side: Option<Side>,
 
     ctrl_tap_armed: bool,
     ctrl_taps: [f64; 3],
@@ -259,6 +337,8 @@ impl Engine {
             fling: 0.0,
             fling_ms: 0.0,
             last_exit_ms: f64::NEG_INFINITY,
+            entry_along: 0.5,
+            push_side: None,
             ctrl_tap_armed: false,
             ctrl_taps: [0.0; 3],
             ctrl_tap_count: 0,
@@ -279,6 +359,15 @@ impl Engine {
 
     pub fn is_linked(&self, id: TargetId) -> bool {
         self.targets.iter().any(|s| s.t.id == id && s.link)
+    }
+
+    /// True if target `id` sits on the local desktop's edge at `pos`'s place along it
+    /// (used to light the edge only where that device actually is).
+    pub fn covers(&self, id: TargetId, pos: Point) -> bool {
+        self.targets
+            .iter()
+            .find(|s| s.t.id == id)
+            .is_some_and(|s| s.t.parent.is_none() && span_hit(s.t.span, self.desktop_along(s.t.edge, pos)))
     }
 
     pub fn set_displays(&mut self, displays: Vec<Rect>) {
@@ -625,9 +714,11 @@ impl Engine {
             }
             return Verdict::Pass;
         };
-        let exit = match t.mode {
+        let hop = match t.mode {
             TargetMode::Absolute { width, height } => self.absolute_motion(now, &t, dx, dy, width, height, out),
-            TargetMode::Dpad { step } => self.dpad_motion(now, &t, dx, dy, step, out),
+            TargetMode::Dpad { step } => {
+                if self.dpad_motion(now, &t, dx, dy, step, out) { Hop::Back } else { Hop::Stay }
+            }
             TargetMode::Relative => {
                 let fx = dx * t.sensitivity + self.frac.0;
                 let fy = dy * t.sensitivity + self.frac.1;
@@ -635,17 +726,69 @@ impl Engine {
                 self.frac = (fx - ix, fy - iy);
                 if ix != 0.0 || iy != 0.0 {
                     out.push(Command::Motion { dx: ix as i32, dy: iy as i32 });
-                    self.remote_buttons == 0 && self.remote_return(now, &t, ix, iy)
+                    if self.remote_buttons == 0 && self.remote_return(now, &t, ix, iy) { Hop::Back } else { Hop::Stay }
                 } else {
-                    false
+                    Hop::Stay
                 }
             }
         };
-        if exit {
-            let reason = if matches!(t.mode, TargetMode::Dpad { .. }) { ExitReason::Fling } else { ExitReason::Edge };
-            self.exit(now, reason, out);
+        match hop {
+            Hop::Stay => {}
+            Hop::Back => self.back(now, &t, out),
+            Hop::Into(slot, along) => {
+                let side = self.targets[slot].t.edge.opposite();
+                self.switch(slot, along, side, out);
+            }
         }
         Verdict::Swallow
+    }
+
+    /// Leave the active target toward its anchor: the parent device if it has one
+    /// (and it is linked), otherwise the local screen.
+    fn back(&mut self, now: f64, t: &Target, out: &mut Vec<Command>) {
+        if let Some(pid) = t.parent
+            && let Some(ps) = self.targets.iter().position(|s| s.t.id == pid && s.link)
+        {
+            let along = match t.mode {
+                TargetMode::Absolute { width, height } => along_on(t.edge.opposite(), self.abs, width, height),
+                _ => self.entry_along,
+            };
+            self.switch(ps, to_parent(t.span, along), t.edge, out);
+            return;
+        }
+        let reason = if matches!(t.mode, TargetMode::Dpad { .. }) { ExitReason::Fling } else { ExitReason::Edge };
+        self.exit(now, reason, out);
+    }
+
+    /// Hand control straight to another target, arriving on its `side` at `along`.
+    fn switch(&mut self, slot: usize, along: f64, side: Side, out: &mut Vec<Command>) {
+        let Some(from) = self.active_target() else { return };
+        self.release_remote(out);
+        let t = self.targets[slot].t;
+        self.active = Some(slot);
+        self.last_target = Some(t.id);
+        self.depth = 0.0;
+        self.push = 0.0;
+        self.push_side = None;
+        self.frac = (0.0, 0.0);
+        self.scroll_frac = (0.0, 0.0);
+        self.dpad_acc = (0.0, 0.0);
+        self.fling = 0.0;
+        self.entry_along = along;
+        out.push(Command::SwitchRemote { from, to: t.id });
+        match t.mode {
+            TargetMode::Absolute { width, height } => {
+                self.abs = side_pos(side, along, width, height);
+                out.push(Self::abs_command(self.abs, width, height));
+            }
+            TargetMode::Relative if self.cfg.edge_slam => {
+                // Pin the cursor against the side we arrived through (estimate starts exact).
+                let (ux, uy) = side.opposite().unit();
+                let mag = (t.remote_depth * 3.0).min(30000.0);
+                out.push(Command::Motion { dx: (-ux * mag) as i32, dy: (-uy * mag) as i32 });
+            }
+            _ => {}
+        }
     }
 
     /// LOCAL: accumulate outward push at an armed edge. Returns (slot, park point) on fire.
@@ -657,7 +800,12 @@ impl Engine {
         };
 
         let slot = self.targets.iter().position(|s| {
-            s.link && Self::at_edge(s.t.edge, d, pos) && self.is_outer(s.t.edge, d, pos) && !self.in_corner(s.t.edge, d, pos)
+            s.link
+                && s.t.parent.is_none()
+                && Self::at_edge(s.t.edge, d, pos)
+                && self.is_outer(s.t.edge, d, pos)
+                && !self.in_corner(s.t.edge, d, pos)
+                && span_hit(s.t.span, self.desktop_along(s.t.edge, pos))
         });
         let Some(slot) = slot.filter(|_| !blocked) else {
             self.push = 0.0;
@@ -692,6 +840,42 @@ impl Engine {
             Side::Bottom => pos.y >= d.max_y() - 1.5,
             Side::Top => pos.y <= d.y + 0.5,
         }
+    }
+
+    /// Extent of the whole desktop along an edge's axis (global points).
+    fn desktop_extent(&self, side: Side) -> (f64, f64) {
+        let v = vertical(side);
+        let lo = self.displays.iter().map(|d| if v { d.y } else { d.x }).fold(f64::INFINITY, f64::min);
+        let hi = self.displays.iter().map(|d| if v { d.max_y() } else { d.max_x() }).fold(f64::NEG_INFINITY, f64::max);
+        if lo.is_finite() && hi > lo { (lo, hi) } else { (0.0, 1.0) }
+    }
+
+    /// Where `p` lies along the desktop's `side` (0..1).
+    fn desktop_along(&self, side: Side, p: Point) -> f64 {
+        let (lo, hi) = self.desktop_extent(side);
+        let c = if vertical(side) { p.y } else { p.x };
+        ((c - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    /// Point just inside the desktop's outer `side` at fraction `along`.
+    fn desktop_point(&self, side: Side, along: f64) -> Option<Point> {
+        let (lo, hi) = self.desktop_extent(side);
+        let c = lo + along.clamp(0.0, 1.0) * (hi - lo - 1.0).max(0.0);
+        let inset = 2.0;
+        let v = vertical(side);
+        let on = self.displays.iter().filter(|d| if v { c >= d.y && c < d.max_y() } else { c >= d.x && c < d.max_x() });
+        let d = match side {
+            Side::Right => on.max_by(|a, b| a.max_x().total_cmp(&b.max_x())),
+            Side::Left => on.min_by(|a, b| a.x.total_cmp(&b.x)),
+            Side::Bottom => on.max_by(|a, b| a.max_y().total_cmp(&b.max_y())),
+            Side::Top => on.min_by(|a, b| a.y.total_cmp(&b.y)),
+        }?;
+        Some(match side {
+            Side::Right => Point::new(d.max_x() - inset, c),
+            Side::Left => Point::new(d.x + inset, c),
+            Side::Bottom => Point::new(c, d.max_y() - inset),
+            Side::Top => Point::new(c, d.y + inset),
+        })
     }
 
     fn display_for(&self, p: Point) -> Option<Rect> {
@@ -758,10 +942,10 @@ impl Engine {
         self.push >= self.cfg.push_threshold
     }
 
-    /// Absolute mode: move the exact target cursor; true when the user pushes
-    /// through the target's return edge.
+    /// Absolute mode: move the exact target cursor. Pushing through the side that
+    /// faces the anchor goes back; through a side with a chained device, into it.
     #[allow(clippy::too_many_arguments)]
-    fn absolute_motion(&mut self, now: f64, t: &Target, dx: f64, dy: f64, w: f64, h: f64, out: &mut Vec<Command>) -> bool {
+    fn absolute_motion(&mut self, now: f64, t: &Target, dx: f64, dy: f64, w: f64, h: f64, out: &mut Vec<Command>) -> Hop {
         let s = t.sensitivity;
         let (nx, ny) = (self.abs.0 + dx * s, self.abs.1 + dy * s);
         let (mx, my) = ((w - 1.0).max(0.0), (h - 1.0).max(0.0));
@@ -778,28 +962,40 @@ impl Engine {
             }
             self.abs = (nx.clamp(0.0, mx), ny.clamp(0.0, my));
             self.push = 0.0;
-            return false;
+            return Hop::Stay;
         }
 
-        // Overflow past the return edge (the side facing the local screen).
-        let overflow = match t.edge {
-            Side::Right => -nx,
-            Side::Left => nx - mx,
-            Side::Bottom => -ny,
-            Side::Top => ny - my,
-        };
         let prev = self.abs;
         self.abs = (nx.clamp(0.0, mx), ny.clamp(0.0, my));
         if self.abs != prev {
             out.push(Self::abs_command(self.abs, w, h));
         }
-        if overflow <= 0.0 {
-            if t.edge.outward(dx, dy) > 0.0 {
+        // Which side (if any) the user is pushing through, and how hard.
+        let over = [(Side::Left, -nx), (Side::Right, nx - mx), (Side::Top, -ny), (Side::Bottom, ny - my)];
+        let Some((side, amount)) = over.into_iter().filter(|o| o.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            if let Some(ps) = self.push_side
+                && ps.outward(dx, dy) < 0.0
+            {
                 self.push = 0.0;
             }
-            return false;
+            return Hop::Stay;
+        };
+        let hop = if side == t.edge.opposite() {
+            Hop::Back
+        } else {
+            let along = along_on(side, self.abs, w, h);
+            match self.targets.iter().position(|s| {
+                s.link && s.t.parent == Some(t.id) && s.t.edge == side && span_hit(s.t.span, along)
+            }) {
+                Some(child) => Hop::Into(child, to_child(self.targets[child].t.span, along)),
+                None => return Hop::Stay,
+            }
+        };
+        if self.push_side != Some(side) {
+            self.push = 0.0;
+            self.push_side = Some(side);
         }
-        self.accumulate_push(now, overflow)
+        if self.accumulate_push(now, amount) { hop } else { Hop::Stay }
     }
 
     fn abs_command(abs: (f64, f64), w: f64, h: f64) -> Command {
@@ -870,22 +1066,22 @@ impl Engine {
         self.scroll_frac = (0.0, 0.0);
         self.dpad_acc = (0.0, 0.0);
         self.fling = 0.0;
+        self.push_side = None;
         self.entry_display = self.display_for(park);
+        self.entry_along = to_child(t.span, self.desktop_along(t.edge, park));
         out.push(Command::EnterRemote { park, via, target: t.id });
 
         match t.mode {
             TargetMode::Absolute { width, height } => {
-                // Carry the position over: same relative height (or width) on the target.
-                let d = self.entry_display.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
-                let fx = ((park.x - d.x) / d.w).clamp(0.0, 1.0);
-                let fy = ((park.y - d.y) / d.h).clamp(0.0, 1.0);
-                let (mx, my) = ((width - 1.0).max(0.0), (height - 1.0).max(0.0));
-                self.abs = match (via, t.edge) {
-                    (EnterReason::Hotkey | EnterReason::Manual, _) => (fx * mx, fy * my),
-                    (_, Side::Right) => (0.0, fy * my),
-                    (_, Side::Left) => (mx, fy * my),
-                    (_, Side::Bottom) => (fx * mx, 0.0),
-                    (_, Side::Top) => (fx * mx, my),
+                // Carry the position over: same place along the shared edge.
+                self.abs = match via {
+                    EnterReason::Hotkey | EnterReason::Manual => {
+                        let d = self.entry_display.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
+                        let fx = ((park.x - d.x) / d.w).clamp(0.0, 1.0);
+                        let fy = ((park.y - d.y) / d.h).clamp(0.0, 1.0);
+                        ((width - 1.0).max(0.0) * fx, (height - 1.0).max(0.0) * fy)
+                    }
+                    EnterReason::Edge => side_pos(t.edge.opposite(), self.entry_along, width, height),
                 };
                 out.push(Self::abs_command(self.abs, width, height));
             }
@@ -905,7 +1101,24 @@ impl Engine {
         self.active = None;
         self.last_exit_ms = now;
         self.push = 0.0;
+        self.push_side = None;
+        self.release_remote(out);
 
+        // Absolute mode + edge return: come back at the matching place on the local edge.
+        let mut restore = self.park;
+        if let (ExitReason::Edge, TargetMode::Absolute { width, height }, None) = (reason, t.mode, t.parent) {
+            let along = to_parent(t.span, along_on(t.edge.opposite(), self.abs, width, height));
+            if let Some(p) = self.desktop_point(t.edge, along) {
+                restore = p;
+            }
+        }
+        self.park = restore;
+        out.push(Command::ExitRemote { restore, reason, target: t.id });
+    }
+
+    /// Release everything held on the active target and orphan its owners, so the
+    /// physical ups that follow are swallowed.
+    fn release_remote(&mut self, out: &mut Vec<Command>) {
         for &k in &self.remote_keys {
             self.key_owner[k as usize] = Some(Owner::Orphan);
         }
@@ -925,24 +1138,6 @@ impl Engine {
         out.push(Command::Keyboard(KeyboardReport::EMPTY));
         out.push(Command::Buttons(0));
         out.push(Command::Consumer(0));
-
-        // Absolute mode + edge return: come back at the matching height on the local edge.
-        let mut restore = self.park;
-        if let (ExitReason::Edge, TargetMode::Absolute { width, height }, Some(d)) =
-            (reason, t.mode, self.entry_display)
-        {
-            let fy = if height > 1.0 { self.abs.1 / (height - 1.0) } else { 0.5 };
-            let fx = if width > 1.0 { self.abs.0 / (width - 1.0) } else { 0.5 };
-            let inset = 2.0;
-            restore = match t.edge {
-                Side::Right => Point::new(d.max_x() - inset, d.y + fy * (d.h - 1.0)),
-                Side::Left => Point::new(d.x + inset, d.y + fy * (d.h - 1.0)),
-                Side::Bottom => Point::new(d.x + fx * (d.w - 1.0), d.max_y() - inset),
-                Side::Top => Point::new(d.x + fx * (d.w - 1.0), d.y + inset),
-            };
-        }
-        self.park = restore;
-        out.push(Command::ExitRemote { restore, reason, target: t.id });
     }
 }
 
@@ -1458,5 +1653,163 @@ mod tests {
         assert_eq!(out.last(), Some(&Command::Consumer(consumer::AC_BACK)));
         e.handle(20.0, Input::Button { index: 0, down: true }, &mut out);
         assert_eq!(out.last(), Some(&Command::Buttons(1)));
+    }
+
+    // ------------------------------------------------ spans and chaining
+
+    fn switched(out: &[Command]) -> Vec<(TargetId, TargetId)> {
+        out.iter().filter_map(|c| if let Command::SwitchRemote { from, to } = c { Some((*from, *to)) } else { None }).collect()
+    }
+
+    /// Where the pointer was placed right after the last hop.
+    fn abs_after_switch(out: &[Command]) -> (u16, u16) {
+        let sw = out.iter().rposition(|c| matches!(c, Command::SwitchRemote { .. })).expect("no hop");
+        out[sw..].iter().find_map(|c| if let Command::Absolute { x, y } = c { Some((*x, *y)) } else { None }).expect("no position")
+    }
+
+    fn motion(e: &mut Engine, t: &mut f64, dx: f64, dy: f64, n: usize, out: &mut Vec<Command>) {
+        for _ in 0..n {
+            *t += 1.0;
+            e.handle(*t, Input::Motion { dx, dy, pos: MID }, out);
+        }
+    }
+
+    /// iPhone (401×801 points) on the Mac's right edge, iPad (1181×821) chained to
+    /// the iPhone's right side over `ipad_span`.
+    fn chain_engine(ipad_span: (f64, f64)) -> Engine {
+        let phone = Target::new(1, Side::Right, TargetMode::Absolute { width: 401.0, height: 801.0 });
+        let mut ipad = Target::new(2, Side::Right, TargetMode::Absolute { width: 1181.0, height: 821.0 });
+        ipad.parent = Some(1);
+        ipad.span = ipad_span;
+        engine_with(vec![phone, ipad], Config::default())
+    }
+
+    #[test]
+    fn devices_can_share_an_edge_by_span() {
+        let mk = || {
+            let mut a = Target::new(1, Side::Right, TargetMode::Relative);
+            a.span = (0.0, 0.5);
+            let mut b = Target::new(2, Side::Right, TargetMode::Relative);
+            b.span = (0.5, 1.0);
+            engine_with(vec![a, b], Config::default())
+        };
+        let mut out = vec![];
+        let mut e = mk();
+        push_at(&mut e, 0.0, Point::new(999.0, 200.0), 5.0, 0.0, &mut out);
+        assert_eq!(entered(&out), Some(1), "upper half of the right edge leads to device 1");
+        out.clear();
+        let mut e = mk();
+        push_at(&mut e, 0.0, Point::new(999.0, 600.0), 5.0, 0.0, &mut out);
+        assert_eq!(entered(&out), Some(2), "lower half leads to device 2");
+    }
+
+    #[test]
+    fn span_maps_height_onto_the_device() {
+        // A phone covering only the lower half of the edge: crossing at 75 % of the
+        // edge lands in the middle of the phone, and comes back at the same place.
+        let mut t = Target::new(1, Side::Right, TargetMode::Absolute { width: 401.0, height: 801.0 });
+        t.span = (0.5, 1.0);
+        let mut e = engine_with(vec![t], Config::default());
+        let mut out = vec![];
+        push_at(&mut e, 0.0, Point::new(999.0, 200.0), 5.0, 0.0, &mut out);
+        assert_eq!(entered(&out), None, "upper half is not this device's");
+        push_at(&mut e, 10.0, Point::new(999.0, 600.0), 5.0, 0.0, &mut out);
+        assert_eq!(entered(&out), Some(1));
+        let (_, y) = last_abs(&out).unwrap();
+        assert!((y as i32 - 16384).abs() < 60, "75% of the edge → middle of the phone, got {y}");
+        out.clear();
+        let mut now = 100.0;
+        motion(&mut e, &mut now, -50.0, 0.0, 3, &mut out);
+        let restore = out.iter().find_map(|c| if let Command::ExitRemote { restore, .. } = c { Some(*restore) } else { None });
+        let r = restore.expect("pushed back out");
+        assert!((r.y - 599.0).abs() < 2.0, "returns at the same height, got {r:?}");
+    }
+
+    #[test]
+    fn chain_hops_to_the_next_device_and_back_without_the_mac() {
+        let mut e = chain_engine((0.0, 1.0));
+        let mut out = vec![];
+        push_edge(&mut e, 0.0, &mut out);
+        assert_eq!(entered(&out), Some(1), "the Mac edge leads to the phone, never to the chained iPad");
+        out.clear();
+
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 6, &mut out);
+        assert_eq!(switched(&out), vec![(1, 2)], "pushing past the phone's right side reaches the iPad");
+        assert!(!out.iter().any(|c| matches!(c, Command::ExitRemote { .. })), "the Mac cursor never comes back");
+        let (x, y) = abs_after_switch(&out);
+        assert_eq!(x, 0, "arrives on the iPad's left side");
+        assert!((y as i32 - 16384).abs() < 60, "same height carried across, got {y}");
+        assert_eq!(e.active_target(), Some(2));
+
+        out.clear();
+        motion(&mut e, &mut now, -100.0, 0.0, 2, &mut out);
+        assert_eq!(switched(&out), vec![(2, 1)], "pushing back returns to the phone");
+        let (x, _) = abs_after_switch(&out);
+        assert_eq!(x, oc_hid::report::ABS_MAX, "arrives on the phone's right side");
+
+        out.clear();
+        motion(&mut e, &mut now, -100.0, 0.0, 6, &mut out);
+        assert!(out.iter().any(|c| matches!(c, Command::ExitRemote { reason: ExitReason::Edge, .. })), "then back to the Mac");
+        assert!(!e.is_remote());
+    }
+
+    #[test]
+    fn chained_span_limits_where_the_hop_happens() {
+        let mut e = chain_engine((0.5, 1.0));
+        let mut out = vec![];
+        push_at(&mut e, 0.0, Point::new(999.0, 80.0), 5.0, 0.0, &mut out); // top of the phone
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 8, &mut out);
+        assert!(switched(&out).is_empty(), "the iPad only borders the lower half of the phone");
+        assert_eq!(e.active_target(), Some(1));
+
+        motion(&mut e, &mut now, 0.0, 560.0, 1, &mut out); // down to 80 % of the phone
+        out.clear();
+        motion(&mut e, &mut now, 100.0, 0.0, 3, &mut out);
+        assert_eq!(switched(&out), vec![(1, 2)]);
+        let (_, y) = abs_after_switch(&out);
+        // 80 % of the phone side = 60 % of the iPad's (span 0.5..1).
+        assert!((y as f64 / 32767.0 - 0.6).abs() < 0.01, "got {y}");
+    }
+
+    #[test]
+    fn a_hop_releases_everything_held_on_the_device_left_behind() {
+        let mut e = chain_engine((0.0, 1.0));
+        let mut out = vec![];
+        push_edge(&mut e, 0.0, &mut out);
+        assert_eq!(key(&mut e, 5.0, key::A, true, &mut out), Verdict::Swallow);
+        e.handle(6.0, Input::Button { index: 0, down: true }, &mut out);
+        e.handle(7.0, Input::Button { index: 0, down: false }, &mut out);
+        out.clear();
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 6, &mut out);
+        let sw = out.iter().position(|c| matches!(c, Command::SwitchRemote { .. })).expect("hopped");
+        assert!(out[..sw].contains(&Command::Keyboard(KeyboardReport::EMPTY)), "released on the phone before switching");
+        out.clear();
+        assert_eq!(key(&mut e, now + 1.0, key::A, false, &mut out), Verdict::Swallow);
+        assert!(last_kb(&out).is_none(), "the iPad never sees the A release (it never saw the press)");
+    }
+
+    #[test]
+    fn relative_child_returns_to_its_parent_where_it_entered() {
+        let phone = Target::new(1, Side::Right, TargetMode::Absolute { width: 401.0, height: 801.0 });
+        let mut android = Target::new(2, Side::Bottom, TargetMode::Relative);
+        android.parent = Some(1);
+        let mut e = engine_with(vec![phone, android], Config::default());
+        let mut out = vec![];
+        push_edge(&mut e, 0.0, &mut out);
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 1, &mut out); // move right along the phone
+        let (x_before, _) = last_abs(&out).unwrap();
+        out.clear();
+        motion(&mut e, &mut now, 0.0, 200.0, 3, &mut out); // down through the phone's bottom (hops on step 3)
+        assert_eq!(switched(&out), vec![(1, 2)]);
+        out.clear();
+        motion(&mut e, &mut now, 0.0, -30.0, 3, &mut out); // straight back up
+        assert_eq!(switched(&out), vec![(2, 1)]);
+        let (x, y) = abs_after_switch(&out);
+        assert!((x as i32 - x_before as i32).abs() <= 1, "same place along the side: {x} vs {x_before}");
+        assert_eq!(y, oc_hid::report::ABS_MAX, "arrives on the phone's bottom side");
     }
 }

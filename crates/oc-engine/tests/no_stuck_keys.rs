@@ -1,7 +1,8 @@
 //! Property test for the core safety guarantee, across several devices at once.
 //!
 //! Whatever the interleaving of keys, buttons, media keys, edge crossings to any
-//! of three devices (absolute, relative, D-pad), hotkeys, failsafe taps, link
+//! of five devices (absolute, relative, D-pad, plus an iPad chained to the iPhone
+//! and an Android chained below the iPad), hotkeys, failsafe taps, link
 //! drops, device reconfiguration and suspends — once every physical key/button is
 //! released, nothing is held on the local OS *or on any device*, HID data never
 //! leaves while LOCAL, and every HID command is routed to exactly one device.
@@ -44,9 +45,9 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (0..3u8).prop_map(Op::Push),
         3 => (any::<i8>(), any::<i8>()).prop_map(|(x, y)| Op::Move(x, y)),
         1 => Just(Op::Fling),
-        1 => ((1..=3u8), any::<bool>()).prop_map(|(i, b)| Op::Link(i, b)),
+        1 => ((1..=5u8), any::<bool>()).prop_map(|(i, b)| Op::Link(i, b)),
         1 => any::<bool>().prop_map(Op::Reconfigure),
-        1 => (1..=3u8).prop_map(Op::Manual),
+        1 => (1..=5u8).prop_map(Op::Manual),
         1 => Just(Op::Suspend),
         2 => (0..1500u16).prop_map(Op::Wait),
         1 => Just(Op::Scroll),
@@ -60,6 +61,15 @@ fn targets(all: bool) -> Vec<Target> {
         Target::new(1, Side::Right, TargetMode::Absolute { width: 393.0, height: 852.0 }),
         Target::new(2, Side::Left, TargetMode::Relative),
     ];
+    // Chained: an iPad to the right of the iPhone, an Android below the iPad's right half.
+    let mut ipad = Target::new(4, Side::Right, TargetMode::Absolute { width: 1180.0, height: 820.0 });
+    ipad.parent = Some(1);
+    ipad.span = (0.2, 0.9);
+    v.push(ipad);
+    let mut android = Target::new(5, Side::Bottom, TargetMode::Relative);
+    android.parent = Some(4);
+    android.span = (0.5, 1.0);
+    v.push(android);
     if all {
         let mut tv = Target::new(3, Side::Top, TargetMode::Dpad { step: 60.0 });
         tv.tv_buttons = true;
@@ -93,7 +103,7 @@ impl World {
         e.set_displays(vec![Rect::new(0.0, 0.0, 1000.0, 800.0)]);
         let mut out = vec![];
         e.set_targets(0.0, targets(true), &mut out);
-        for id in 1..=3 {
+        for id in 1..=5 {
             e.set_link(0.0, id, true, &mut out);
         }
         Self {
@@ -119,6 +129,12 @@ impl World {
                 Command::ExitRemote { target, .. } => {
                     assert_eq!(self.route, Some(target), "exit for a device we were not routed to");
                     self.route = None;
+                }
+                Command::SwitchRemote { from, to } => {
+                    assert_eq!(self.route, Some(from), "switch from a device we were not routed to");
+                    let r = self.remotes.entry(from).or_default();
+                    assert!(r.kb.is_empty() && r.buttons == 0 && r.consumer == 0, "left {from} with something held");
+                    self.route = Some(to);
                 }
                 hid => {
                     let Some(t) = self.route else {
@@ -282,4 +298,24 @@ proptest! {
             prop_assert_eq!(r.consumer, 0, "media/Back/Home stuck on device {}", id);
         }
     }
+}
+
+/// The random sequences above can reach the chained devices: a short scripted run
+/// hops iPhone → iPad → Android with keys held, and nothing stays held anywhere.
+#[test]
+fn chained_devices_are_reachable_by_the_property_ops() {
+    let mut w = World::new();
+    w.step(&Op::Manual(1));
+    w.step(&Op::Key(3)); // hold A on the phone
+    w.step(&Op::Move(127, 0));
+    w.step(&Op::Move(127, 0));
+    assert_eq!(w.route, Some(4), "phone → iPad");
+    w.step(&Op::Move(127, 127));
+    w.step(&Op::Move(0, 127));
+    assert_eq!(w.route, Some(5), "iPad → Android below its right half");
+    w.release_everything();
+    for (id, r) in &w.remotes {
+        assert!(r.kb.is_empty() && r.buttons == 0 && r.consumer == 0, "something held on {id}");
+    }
+    assert!(w.local_key.iter().all(|k| !k));
 }
