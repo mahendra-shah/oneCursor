@@ -18,11 +18,14 @@ pub fn rgb(hex: u32, a: f64) -> Retained<NSColor> {
 // Palette (design/instrument.html).
 pub(crate) const AMBER: u32 = 0xffb000;
 pub(crate) const TEXT: u32 = 0xe6e6e6;
+/// Secondary text: 5.1:1 or better on every surface in the window.
 pub(crate) const MUTED: u32 = 0x8c8c8c;
+/// Notes and body copy that sits under a heading: 6.1:1 or better.
+pub(crate) const TEXT2: u32 = 0x9a9a9a;
 pub(crate) const FAINT: u32 = 0x5e5e5e;
 pub(crate) const LINE: u32 = 0x242424;
 pub(crate) const OK: u32 = 0x57c785;
-pub(crate) const DEVICE_COLORS: [u32; 4] = [0xffb000, 0x4fc3b4, 0xe8e8e8, 0xff7a59];
+pub(crate) const DEVICE_COLORS: [u32; 5] = [0xffb000, 0x4fc3b4, 0xe8e8e8, 0xff7a59, 0x7aa7ff];
 
 pub(crate) fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
@@ -120,7 +123,7 @@ pub(crate) fn vertical_text(s: &str, x: f64, y: f64, f: &Font) {
         let _: () = msg_send![&*t, translateXBy: x, yBy: y];
         let _: () = msg_send![&*t, rotateByDegrees: -90.0f64];
         let _: () = msg_send![&*t, concat];
-        ns(s).drawAtPoint_withAttributes(NSPoint::new(0.0, 0.0), Some(&attrs(f, 0x6a6a6a, 1.0)));
+        ns(s).drawAtPoint_withAttributes(NSPoint::new(0.0, 0.0), Some(&attrs(f, MUTED, 1.0)));
         let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
     }
 }

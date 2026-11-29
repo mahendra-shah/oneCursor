@@ -26,6 +26,14 @@ unsafe extern "C" {}
 
 pub const PREFIX: &str = "classic:";
 
+/// A classic host's type, from its Bluetooth class of device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClassicKind {
+    Phone,
+    Tablet,
+    Computer,
+}
+
 /// What the app hears about classic hosts (by address).
 pub enum ClassicEvent {
     Up(String),
@@ -368,6 +376,20 @@ impl ClassicHid {
             msg_send![&*ch, writeAsync: frame.as_mut_ptr() as *mut std::ffi::c_void, length: frame.len() as u16, refcon: std::ptr::null_mut::<std::ffi::c_void>()]
         };
         r == 0
+    }
+
+    /// What the host is, from the class it announces: phone (0x02), or computer
+    /// (0x01) whose minor class 7 is a tablet. Android tablets announce the latter.
+    pub fn kind_of(addr: &str) -> Option<ClassicKind> {
+        let d = device(addr)?;
+        let major: u32 = unsafe { msg_send![&*d, deviceClassMajor] };
+        let minor: u32 = unsafe { msg_send![&*d, deviceClassMinor] };
+        match (major, minor) {
+            (0x02, _) => Some(ClassicKind::Phone),
+            (0x01, 0x07) => Some(ClassicKind::Tablet),
+            (0x01, _) => Some(ClassicKind::Computer),
+            _ => None,
+        }
     }
 
     /// The device's name in the Mac's Bluetooth list ("Redmi 13C 5G").

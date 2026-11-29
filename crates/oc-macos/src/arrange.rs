@@ -41,8 +41,10 @@ pub enum Shape {
     Tablet,
     /// Android tablet: 16:10, camera on the long edge.
     AndroidTablet,
-    /// TVs and computers: a landscape screen.
+    /// TVs: a landscape screen on a stand.
     Screen,
+    /// Laptops and PCs: an open lid over a keyboard deck.
+    Laptop,
     /// Not identified yet: dashed outline with a question mark.
     Unknown,
 }
@@ -182,6 +184,7 @@ fn natural(t: &Tile) -> (f64, f64) {
         Shape::Tablet => (820.0, 1180.0),
         Shape::AndroidTablet => (800.0, 1280.0),
         Shape::Screen => return (1536.0, 864.0),
+        Shape::Laptop => return (1512.0, 1060.0),
     };
     if t.landscape { (h, w) } else { (w, h) }
 }
@@ -268,20 +271,20 @@ const HALVES: [(f64, f64); 2] = [(0.0, 0.5), (0.5, 1.0)];
 const THIRDS: [(f64, f64); 3] = [(0.0, 1.0 / 3.0), (1.0 / 3.0, 2.0 / 3.0), (2.0 / 3.0, 1.0)];
 
 fn span_word(side: Side, span: (f64, f64)) -> String {
-    let (a, b) = if vertical(side) { ("TOP", "BOTTOM") } else { ("LEFT", "RIGHT") };
+    let (a, b) = if vertical(side) { ("top", "bottom") } else { ("left", "right") };
     let near = |x: (f64, f64)| (x.0 - span.0).abs() < 1e-3 && (x.1 - span.1).abs() < 1e-3;
     if near(WHOLE[0]) {
-        "WHOLE EDGE".into()
+        "whole edge".into()
     } else if near(HALVES[0]) {
-        format!("{a} HALF")
+        format!("{a} half")
     } else if near(HALVES[1]) {
-        format!("{b} HALF")
+        format!("{b} half")
     } else if near(THIRDS[0]) {
-        format!("{a} THIRD")
+        format!("{a} third")
     } else if near(THIRDS[1]) {
-        "MIDDLE THIRD".into()
+        "middle third".into()
     } else if near(THIRDS[2]) {
-        format!("{b} THIRD")
+        format!("{b} third")
     } else {
         format!("{:.0}–{:.0}%", span.0 * 100.0, span.1 * 100.0)
     }
@@ -289,10 +292,10 @@ fn span_word(side: Side, span: (f64, f64)) -> String {
 
 fn side_word(s: Side) -> &'static str {
     match s {
-        Side::Right => "RIGHT",
-        Side::Left => "LEFT",
-        Side::Top => "TOP",
-        Side::Bottom => "BOTTOM",
+        Side::Right => "Right",
+        Side::Left => "Left",
+        Side::Top => "Top",
+        Side::Bottom => "Bottom",
     }
 }
 
@@ -355,7 +358,7 @@ fn snap(desk: Rect, tiles: &[Tile], placed: &HashMap<u32, Placed>, id: u32, c: (
 
 // ───────────── Canvas ─────────────
 
-const RULER: f64 = 18.0;
+const RULER: f64 = 20.0;
 const STATUS: f64 = 26.0;
 
 #[derive(Clone, Copy)]
@@ -875,9 +878,9 @@ impl CanvasView {
             }
             let cx = r.origin.x + r.size.width / 2.0;
             let cy = r.origin.y + r.size.height / 2.0;
-            text_centered(&d.name.to_uppercase(), cx, cy - 13.0, &mono(10.5, true), 0xd6d6d6, 1.0, r.size.width - 16.0);
-            let dims = format!("{:.0} × {:.0}{}", d.r.w, d.r.h, if d.main { " · MAIN" } else { "" });
-            text_centered(&dims, cx, cy + 3.0, &mono(9.5, false), 0x6b6b6b, 1.0, r.size.width - 16.0);
+            text_centered(&d.name, cx, cy - 16.0, &sans(13.0, true), TEXT, 1.0, r.size.width - 16.0);
+            let dims = format!("{:.0} × {:.0}{}", d.r.w, d.r.h, if d.main { " · main" } else { "" });
+            text_centered(&dims, cx, cy + 3.0, &mono(10.5, false), MUTED, 1.0, r.size.width - 16.0);
         }
 
         // Portals: where the pointer crosses.
@@ -909,11 +912,11 @@ impl CanvasView {
         if st.tiles.is_empty() {
             let r = xf.rect(desk);
             text_centered(
-                "NO DEVICES YET — PAIR ONE FROM ITS BLUETOOTH SETTINGS",
+                "No devices yet. Pair one from its Bluetooth settings.",
                 r.origin.x + r.size.width / 2.0,
                 r.origin.y + r.size.height + 26.0,
-                &mono(10.0, true),
-                FAINT,
+                &sans(13.0, false),
+                MUTED,
                 1.0,
                 stage.size.width - 40.0,
             );
@@ -925,8 +928,8 @@ impl CanvasView {
 
 fn place_words(tiles: &[Tile], parent: Option<u32>, side: Side, span: (f64, f64)) -> String {
     let place = match parent.and_then(|p| tiles.iter().find(|t| t.id == p)) {
-        None => format!("{} EDGE", side_word(side)),
-        Some(p) => format!("{} OF {}", side_word(side), p.name.to_uppercase()),
+        None => format!("{} edge", side_word(side)),
+        Some(p) => format!("{} of {}", side_word(side), p.name),
     };
     format!("{place} · {}", span_word(side, span))
 }
@@ -937,35 +940,38 @@ fn status(width: f64, st: &CanvasState, xf: &Xf) {
     fill(nsrect(0.0, y0, b.size.width, STATUS), 0x121212, 1.0);
     fill(nsrect(0.0, y0, b.size.width, 1.0), LINE, 1.0);
     let f = mono(10.0, false);
-    let fb = mono(10.0, true);
-    let ty = y0 + 7.0;
+    let sf = sans(11.5, false);
+    let sb = sans(11.5, true);
+    let ty = y0 + 6.0;
     let mut x = 12.0;
     let busy = st.drag.is_some() || st.selected.is_some_and(|id| st.tiles.iter().any(|t| t.id == id));
-    for (label, value) in if busy { vec![] } else { vec![
-        ("DISPLAYS", st.displays.len()),
-        ("DEVICES", st.tiles.len()),
-        ("CONNECTED", st.tiles.iter().filter(|t| t.connected).count()),
+    let plural = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
+    let (nd, nt, nc) = (st.displays.len(), st.tiles.len(), st.tiles.iter().filter(|t| t.connected).count());
+    for (value, label) in if busy { vec![] } else { vec![
+        (nd, plural(nd, "display", "displays")),
+        (nt, plural(nt, "device", "devices")),
+        (nc, "connected"),
     ] } {
-        x += text(label, x, ty, &f, FAINT, 1.0, 400.0) + 6.0;
-        x += text(&value.to_string(), x, ty, &fb, TEXT, 1.0, 400.0) + 18.0;
+        x += text(&value.to_string(), x, ty, &sb, TEXT, 1.0, 400.0) + 4.0;
+        x += text(label, x, ty, &sf, MUTED, 1.0, 400.0) + 16.0;
     }
     let right = match st.hover {
-        Some((wx, wy)) => format!("X {wx:>5.0}   Y {wy:>5.0}   SCALE 1:{:.0}", 1.0 / xf.s),
-        None => format!("X     —   Y     —   SCALE 1:{:.0}", 1.0 / xf.s),
+        Some((wx, wy)) => format!("x {wx:>5.0}   y {wy:>5.0}   scale 1:{:.0}", 1.0 / xf.s),
+        None => format!("x     —   y     —   scale 1:{:.0}", 1.0 / xf.s),
     };
     let rw = text_w(&right, &f);
     let room = b.size.width - x - rw - 36.0;
     if let Some(d) = &st.drag {
         let label = match &d.cand {
-            None => "NO SPOT HERE".to_string(),
-            Some(c) => format!("SNAP · {}", place_words(&st.tiles, c.parent, c.side, c.span)),
+            None => "No spot here".to_string(),
+            Some(c) => format!("Drop on: {}", place_words(&st.tiles, c.parent, c.side, c.span)),
         };
-        text(&label, x, ty, &fb, AMBER, 1.0, room);
+        text(&label, x, ty, &sb, AMBER, 1.0, room);
     } else if let Some(t) = st.selected.and_then(|id| st.tiles.iter().find(|t| t.id == id)) {
-        let s = format!("{} · {}", t.name.to_uppercase(), place_words(&st.tiles, t.parent, t.edge, t.span));
-        text(&s, x, ty, &f, MUTED, 1.0, room);
+        let s = format!("{} · {}", t.name, place_words(&st.tiles, t.parent, t.edge, t.span));
+        text(&s, x, ty, &sf, MUTED, 1.0, room);
     }
-    text(&right, b.size.width - rw - 12.0, ty, &f, FAINT, 1.0, 400.0);
+    text(&right, b.size.width - rw - 12.0, ty + 1.0, &f, MUTED, 1.0, 400.0);
 }
 
 /// Faint fan from the covered part of the edge to the device's facing side.
@@ -1004,7 +1010,16 @@ fn portal(xf: &Xf, seg: [(f64, f64); 2], c: u32, dim: bool) {
 }
 
 fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64) {
-    let r = xf.rect(r);
+    let full = xf.rect(r);
+    // A laptop is its lid (the screen) over a wider, thin keyboard deck.
+    let (r, deck) = if t.shape == Shape::Laptop {
+        let (w, h) = (full.size.width, full.size.height);
+        let dh = (h * 0.075).max(3.0);
+        let side = w * 0.07;
+        (nsrect(full.origin.x + side, full.origin.y, w - 2.0 * side, h - dh), Some(nsrect(full.origin.x, full.origin.y + h - dh, w, dh)))
+    } else {
+        (full, None)
+    };
     let short = r.size.width.min(r.size.height);
     let rad = match t.shape {
         Shape::Phone | Shape::Unknown => short * 0.14,
@@ -1012,15 +1027,24 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
         Shape::Tablet => short * 0.06,
         Shape::AndroidTablet => short * 0.04,
         Shape::Screen => 3.0,
+        Shape::Laptop => (short * 0.035).max(3.0),
     };
     if selected {
-        let o = rounded(nsrect(r.origin.x - 4.0, r.origin.y - 4.0, r.size.width + 8.0, r.size.height + 8.0), rad + 4.0);
+        let o = rounded(nsrect(full.origin.x - 4.0, full.origin.y - 4.0, full.size.width + 8.0, full.size.height + 8.0), rad + 4.0);
         stroke_path(&o, AMBER, alpha, 2.0);
     }
     if t.active {
-        let o = rounded(nsrect(r.origin.x - 9.0, r.origin.y - 9.0, r.size.width + 18.0, r.size.height + 18.0), rad + 9.0);
+        let o = rounded(nsrect(full.origin.x - 9.0, full.origin.y - 9.0, full.size.width + 18.0, full.size.height + 18.0), rad + 9.0);
         dashed(&o, 2.0, 3.0);
         stroke_path(&o, c, alpha, 1.0);
+    }
+    if let Some(d) = deck {
+        let p = rounded(d, (d.size.height * 0.45).min(4.0));
+        fill_path(&p, 0x1e1e1e, alpha);
+        stroke_path(&p, if selected { 0x8a8a8a } else { 0x555555 }, alpha, 1.0);
+        // The thumb notch at the front edge of the deck.
+        let nw = d.size.width * 0.14;
+        fill(nsrect(d.origin.x + (d.size.width - nw) / 2.0, d.origin.y + d.size.height - 1.5, nw, 1.0), 0x555555, alpha);
     }
     let body = rounded(r, rad);
     fill_path(&body, 0x151515, alpha);
@@ -1068,6 +1092,8 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
                 fill(nsrect(x0 + w - inset / 2.0 - 0.5, y0 + h * 0.35, 1.0, h * 0.3), 0x555555, alpha);
             }
         }
+        // Laptop: camera centred in the top bezel.
+        Shape::Laptop if short > 30.0 => cam(r.origin.x + r.size.width / 2.0, r.origin.y + inset / 2.0 + 0.5, 2.5),
         // TV: a stand under the screen.
         Shape::Screen => {
             fill(nsrect(r.origin.x + r.size.width * 0.42, r.origin.y + r.size.height, r.size.width * 0.16, 3.0), 0x444444, alpha);
@@ -1080,17 +1106,23 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
         _ => {}
     }
     // D1 tag, name, kind, connection LED, colour tab.
-    text(&format!("D{n}"), r.origin.x + 8.0, r.origin.y + 7.0, &mono(9.0, true), c, alpha, 40.0);
+    text(&format!("D{n}"), r.origin.x + 8.0, r.origin.y + 6.0, &mono(10.0, true), c, alpha, 40.0);
     let cx = r.origin.x + r.size.width / 2.0;
     let cy = r.origin.y + r.size.height / 2.0;
     let mw = r.size.width - 10.0;
-    text_centered(&t.name.to_uppercase(), cx, cy - 12.0, &mono(9.5, true), 0xd6d6d6, alpha, mw);
-    let state = if t.active { "LIVE" } else if t.connected { "CONNECTED" } else { "OFFLINE" };
-    text_centered(&t.kind.to_uppercase(), cx, cy + 2.0, &mono(8.5, false), 0x6b6b6b, alpha, mw);
-    text_centered(state, cx, cy + 14.0, &mono(8.0, false), if t.connected { OK } else { FAINT }, alpha * 0.9, mw);
+    // Name, then kind (unless the name already says it), then state; never below 10 pt.
+    let show_kind = !t.kind.eq_ignore_ascii_case(&t.name);
+    let top = if show_kind { cy - 22.0 } else { cy - 15.0 };
+    text_centered(&t.name, cx, top, &sans(12.0, true), TEXT, alpha, mw);
+    if show_kind {
+        text_centered(&t.kind, cx, top + 17.0, &sans(10.5, false), MUTED, alpha, mw);
+    }
+    let state = if t.active { "Live" } else if t.connected { "Connected" } else { "Offline" };
+    let sf = if text_w(state, &sans(10.5, true)) <= mw { sans(10.5, true) } else { sans(10.0, true) };
+    text_centered(state, cx, top + if show_kind { 32.0 } else { 17.0 }, &sf, if t.connected { OK } else { MUTED }, alpha, mw);
     let led = NSBezierPath::bezierPathWithOvalInRect(nsrect(r.origin.x + r.size.width - 13.0, r.origin.y + r.size.height - 13.0, 6.0, 6.0));
     fill_path(&led, if t.connected { OK } else { FAINT }, alpha);
-    fill(nsrect(cx - 9.0, r.origin.y + r.size.height + 6.0, 18.0, 3.0), c, alpha);
+    fill(nsrect(cx - 9.0, full.origin.y + full.size.height + 6.0, 18.0, 3.0), c, alpha);
 }
 
 fn ruler_step(s: f64) -> f64 {
@@ -1098,7 +1130,7 @@ fn ruler_step(s: f64) -> f64 {
 }
 
 fn top_ruler(w: f64, stage: NSRect, xf: &Xf, hover: Option<(f64, f64)>) {
-    let f = mono(8.5, false);
+    let f = mono(10.0, false);
     let minor = ruler_step(xf.s) / 5.0;
     fill(nsrect(0.0, 0.0, w, RULER), 0x121212, 1.0);
     fill(nsrect(0.0, RULER - 1.0, w, 1.0), 0x262626, 1.0);
@@ -1113,7 +1145,7 @@ fn top_ruler(w: f64, stage: NSRect, xf: &Xf, hover: Option<(f64, f64)>) {
             let h = if major { 8.0 } else { 4.0 };
             fill(nsrect(sx.floor(), RULER - h, 1.0, h), if major { 0x555555 } else { 0x333333 }, 1.0);
             if major {
-                text(&format!("{wx:.0}"), sx + 3.0, 2.0, &f, 0x6a6a6a, 1.0, 60.0);
+                text(&format!("{wx:.0}"), sx + 3.0, 2.0, &f, MUTED, 1.0, 60.0);
             }
         }
         k += 1;
@@ -1127,7 +1159,7 @@ fn top_ruler(w: f64, stage: NSRect, xf: &Xf, hover: Option<(f64, f64)>) {
 }
 
 fn left_ruler(h: f64, stage: NSRect, xf: &Xf, hover: Option<(f64, f64)>) {
-    let f = mono(8.5, false);
+    let f = mono(10.0, false);
     let minor = ruler_step(xf.s) / 5.0;
     fill(nsrect(0.0, 0.0, RULER, h), 0x121212, 1.0);
     fill(nsrect(RULER - 1.0, 0.0, 1.0, h), 0x262626, 1.0);
@@ -1228,7 +1260,7 @@ impl SidebarView {
         // Brand: the app icon itself, so the window and the Dock always match.
         crate::logo::icon(nsrect(11.0, 40.0, 42.0, 42.0));
         text("oneCursor", 56.0, 46.0, &Font { kern: 0.4, ..sans(13.0, true) }, TEXT, 1.0, 140.0);
-        text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 56.0, 64.0, &sans(11.0, false), 0x7a7a7a, 1.0, 140.0);
+        text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 56.0, 64.0, &sans(11.0, false), MUTED, 1.0, 140.0);
 
         let page = self.ivars().page.get();
         for (i, p) in Page::ALL.iter().enumerate() {
@@ -1238,8 +1270,8 @@ impl SidebarView {
                 fill_path(&rounded(nsrect(10.0, y, b.size.width - 20.0, NAV_H - 4.0), 6.0), 0x232323, 1.0);
                 fill(nsrect(10.0, y + 6.0, 2.0, NAV_H - 16.0), AMBER, 1.0);
             }
-            nav_icon(*p, 22.0, y + 8.0, if on { AMBER } else { 0x7a7a7a });
-            text(p.title(), 47.0, y + 8.0, &sans(13.0, true), if on { AMBER } else { 0x9a9a9a }, 1.0, 140.0);
+            nav_icon(*p, 22.0, y + 8.0, if on { AMBER } else { MUTED });
+            text(p.title(), 47.0, y + 8.0, &sans(13.0, true), if on { TEXT } else { TEXT2 }, 1.0, 140.0);
         }
 
         // Live meter.
@@ -1257,7 +1289,7 @@ impl SidebarView {
         text(if mt.bluetooth { "Bluetooth on" } else { "Bluetooth off" }, x + 12.0, y, &sans(11.5, true), TEXT, 1.0, 150.0);
         y += 22.0;
         for (k, v) in [("Connected", mt.connected.to_string()), ("Memory", mt.memory.clone()), ("CPU", mt.cpu.clone())] {
-            text(k, x, y, &sans(11.5, false), 0x7a7a7a, 1.0, 100.0);
+            text(k, x, y, &sans(11.5, false), MUTED, 1.0, 100.0);
             let f = mono(11.0, true);
             let w = text_w(&v, &f);
             text(&v, right - w, y, &f, TEXT, 1.0, 100.0);
@@ -1388,6 +1420,7 @@ impl Panel {
 
 pub struct DelegateIvars {
     on_close: Box<dyn Fn()>,
+    on_page: Box<dyn Fn(Page)>,
 }
 
 define_class!(
@@ -1404,6 +1437,21 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _n: &NSNotification) {
             (self.ivars().on_close)();
+        }
+    }
+
+    impl WinDelegate {
+        /// View menu (⌘1–⌘5) and oneCursor › Settings… (⌘,): the item's tag is the page.
+        #[unsafe(method(showPage:))]
+        fn show_page(&self, sender: &NSMenuItem) {
+            let page = match sender.tag() {
+                1 => Page::Devices,
+                2 => Page::Feedback,
+                3 => Page::Shortcuts,
+                4 => Page::General,
+                _ => Page::Arrange,
+            };
+            (self.ivars().on_page)(page);
         }
     }
 );
@@ -1535,7 +1583,9 @@ impl ArrangeWindow {
             NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
             e3(Event::Closed);
         });
-        let delegate = WinDelegate::alloc(mtm).set_ivars(DelegateIvars { on_close });
+        let e4 = emit.clone();
+        let on_page = Box::new(move |p: Page| e4(Event::Page(p)));
+        let delegate = WinDelegate::alloc(mtm).set_ivars(DelegateIvars { on_close, on_page });
         let delegate: Retained<WinDelegate> = unsafe { msg_send![super(delegate), init] };
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
@@ -1811,17 +1861,32 @@ fn install_main_menu(mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
     let app_item = item("oneCursor", None, "");
     let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("oneCursor"));
+    let page_item = |title: &str, tag: isize, key: &str| {
+        let it = item(title, Some(sel!(showPage:)), key);
+        it.setTag(tag);
+        it
+    };
     app_menu.addItem(&item("About oneCursor", Some(sel!(orderFrontStandardAboutPanel:)), ""));
+    app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    app_menu.addItem(&page_item("Settings…", 4, ","));
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
     app_menu.addItem(&item("Hide oneCursor", Some(sel!(hide:)), "h"));
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
     app_menu.addItem(&item("Quit oneCursor", Some(sel!(terminate:)), "q"));
     app_item.setSubmenu(Some(&app_menu));
     bar.addItem(&app_item);
+    let view_item = item("View", None, "");
+    let view_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("View"));
+    for (i, title) in ["Arrange", "Devices", "Feedback", "Shortcuts", "General"].iter().enumerate() {
+        view_menu.addItem(&page_item(title, i as isize, &(i + 1).to_string()));
+    }
+    view_item.setSubmenu(Some(&view_menu));
+    bar.addItem(&view_item);
     let win_item = item("Window", None, "");
     let win_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("Window"));
     win_menu.addItem(&item("Close", Some(sel!(performClose:)), "w"));
     win_menu.addItem(&item("Minimize", Some(sel!(performMiniaturize:)), "m"));
+    win_menu.addItem(&item("Zoom", Some(sel!(performZoom:)), ""));
     win_item.setSubmenu(Some(&win_menu));
     bar.addItem(&win_item);
     NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));

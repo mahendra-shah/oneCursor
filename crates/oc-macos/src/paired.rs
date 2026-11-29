@@ -14,6 +14,8 @@ use objc2_foundation::{NSArray, NSString, NSUUID};
 pub enum Guess {
     Iphone,
     Ipad,
+    /// Windows' default names ("LAPTOP-8F2K1", "DESKTOP-…"), MacBooks, Chromebooks.
+    Computer,
     Unknown,
 }
 
@@ -25,6 +27,8 @@ pub fn guess(name: &str) -> Guess {
         Guess::Iphone
     } else if n.contains("ipad") {
         Guess::Ipad
+    } else if n.starts_with("laptop-") || n.starts_with("desktop-") || ["laptop", "macbook", "chromebook", "thinkpad"].iter().any(|w| n.contains(w)) {
+        Guess::Computer
     } else {
         Guess::Unknown
     }
@@ -86,5 +90,8 @@ mod tests {
         assert_eq!(guess("iPhone"), Guess::Iphone);
         assert_eq!(guess("Mahendra's iPad Pro"), Guess::Ipad);
         assert_eq!(guess("Redmi 13C 5G"), Guess::Unknown);
+        assert_eq!(guess("LAPTOP-8F2K1QX"), Guess::Computer);
+        assert_eq!(guess("DESKTOP-4N2B7"), Guess::Computer);
+        assert_eq!(guess("Priya's MacBook Air"), Guess::Computer);
     }
 }

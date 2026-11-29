@@ -87,7 +87,7 @@ const PANEL: u32 = 0x1a1a1a;
 const PANEL_LINE: u32 = 0x262626;
 const CTL: u32 = 0x212121;
 const CTL_LINE: u32 = 0x343434;
-const LABEL: u32 = 0x6b6b6b;
+const LABEL: u32 = 0x8c8c8c;
 const BAD: u32 = 0xff6a4d;
 
 fn wrap(s: &str, f: &Font, w: f64) -> Vec<String> {
@@ -109,7 +109,7 @@ fn wrap(s: &str, f: &Font, w: f64) -> Vec<String> {
 
 fn ctl_w(c: &Ctl) -> f64 {
     match c {
-        Ctl::Switch { .. } => 34.0,
+        Ctl::Switch { .. } => 38.0,
         Ctl::Status { text, .. } => text_w(text, &sans(12.0, true)),
         Ctl::Button { title, .. } => text_w(title, &sans(12.5, true)) + 24.0,
         Ctl::Keys(keys) => keys.iter().map(|k| key_w(k) + 4.0).sum::<f64>() - 4.0,
@@ -339,7 +339,7 @@ fn block_h(b: &Block, w: f64, first: bool) -> f64 {
     match b {
         Block::Title { .. } => 50.0,
         Block::Heading(_) => (if first { 0.0 } else { 22.0 }) + 24.0,
-        Block::Note(t) => 6.0 + wrap(t, &sans(11.5, false), w).len() as f64 * 17.0 + 4.0,
+        Block::Note(t) => 6.0 + wrap(t, &sans(12.0, false), w).len() as f64 * 17.0 + 4.0,
         Block::Stats(items) => {
             let rows = items.len().div_ceil(stat_cols(items.len(), w));
             rows as f64 * (74.0 + GAP) - GAP
@@ -396,13 +396,12 @@ fn paint_block(b: &Block, x: f64, y: f64, w: f64, first: bool, hits: &mut Vec<Hi
         }
         Block::Heading(t) => {
             let y = y + if first { 0.0 } else { 22.0 };
-            let f = Font { kern: 1.0, ..mono(10.0, true) };
-            text(&t.to_uppercase(), x, y, &f, LABEL, 1.0, w);
+            text(t, x, y - 2.0, &sans(13.0, true), TEXT2, 1.0, w);
         }
         Block::Note(t) => {
-            let f = sans(11.5, false);
+            let f = sans(12.0, false);
             for (i, l) in wrap(t, &f, w).iter().enumerate() {
-                text(l, x, y + 6.0 + i as f64 * 17.0, &f, 0x7a7a7a, 1.0, w + 4.0);
+                text(l, x, y + 6.0 + i as f64 * 17.0, &f, TEXT2, 1.0, w + 4.0);
             }
         }
         Block::Stats(items) => {
@@ -561,11 +560,16 @@ fn paint_ctl(c: &Ctl, x: f64, cy: f64, hits: &mut Vec<Hit>, press: Option<usize>
     let pressed = |hits: &Vec<Hit>| press == Some(hits.len());
     match c {
         Ctl::Switch { on, tag, locked } => {
-            let r = nsrect(x, cy - 10.0, 34.0, 20.0);
+            // A macOS-shaped switch: pill track (visible when off too), round knob.
+            let r = nsrect(x, cy - 11.0, 38.0, 22.0);
             let a = if *locked { 0.5 } else { 1.0 };
-            fill_path(&rounded(r, 4.0), if *on { AMBER } else { 0x2c2c2c }, a);
-            let kx = if *on { x + 16.0 } else { x + 2.0 };
-            fill_path(&rounded(nsrect(kx, cy - 8.0, 16.0, 16.0), 3.0), TEXT, a);
+            let track = rounded(r, 11.0);
+            fill_path(&track, if *on { AMBER } else { 0x3a3a3f }, a);
+            if !*on {
+                stroke_path(&track, 0x55555c, a, 1.0);
+            }
+            let kx = if *on { x + 18.0 } else { x + 2.0 };
+            fill_path(&rounded(nsrect(kx, cy - 9.0, 18.0, 18.0), 9.0), if *on { 0xffffff } else { 0xd9d9d9 }, a);
             if !locked {
                 hits.push(Hit { r, tag: *tag, kind: HitKind::Value(if *on { 0.0 } else { 1.0 }) });
             }

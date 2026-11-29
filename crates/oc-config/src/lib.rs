@@ -43,7 +43,7 @@ impl DeviceKind {
             DeviceKind::Android => "Android phone",
             DeviceKind::AndroidTablet => "Android tablet",
             DeviceKind::AndroidTv => "TV / Android TV",
-            DeviceKind::Computer => "Computer",
+            DeviceKind::Computer => "Laptop or PC",
             DeviceKind::Unknown => "Unknown device",
         }
     }

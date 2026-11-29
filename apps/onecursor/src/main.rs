@@ -118,6 +118,25 @@ usage: onecursor [doctor|advertise|demo] [options]
         home().join("Library/Application Support/oneCursor/config.toml")
     }
 
+    /// The desk the showcase draws: a work laptop on the left, an iPad with an Android
+    /// tablet beside it and an iPhone on the right, an Android phone below.
+    fn showcase_settings() -> Settings {
+        let mut s = Settings::default();
+        let mut add = |peer: &str, name: &str, kind: DeviceKind, edge: Edge, span: [f64; 2], landscape: bool, parent: Option<TargetId>| {
+            let id = s.register(peer);
+            if let Some(d) = s.by_id_mut(id) {
+                (d.name, d.kind, d.edge, d.span, d.landscape, d.parent) = (name.into(), kind, edge, span, landscape, parent);
+            }
+            id
+        };
+        add("showcase-laptop", "Work laptop", DeviceKind::Computer, Edge::Left, [0.0, 1.0], false, None);
+        let ipad = add("showcase-ipad", "iPad Air", DeviceKind::Ipad, Edge::Right, [0.0, 0.5], true, None);
+        add("showcase-iphone", "iPhone", DeviceKind::Iphone, Edge::Right, [0.5, 1.0], false, None);
+        add("showcase-tab", "Galaxy Tab", DeviceKind::AndroidTablet, Edge::Right, [0.0, 1.0], true, Some(ipad));
+        add("showcase-pixel", "Pixel", DeviceKind::Android, Edge::Bottom, [0.62, 1.0], false, None);
+        s
+    }
+
     fn default_log_path() -> PathBuf {
         home().join("Library/Logs/oneCursor.log")
     }
@@ -240,8 +259,9 @@ usage: onecursor [doctor|advertise|demo] [options]
 On the device, open its Bluetooth settings and pair with oneCursor:\n\
 • iPhone / iPad: Settings › Bluetooth (it is listed under this Mac's name, not \"oneCursor\")\n\
 • Android: Settings › Connected devices › Pair new device\n\
+• Windows laptop: Settings › Bluetooth & devices › Add device › Bluetooth\n\
 • Android TV / Airtel Xstream: Settings › Remotes & Accessories › Add accessory\n\n\
-Accept the pairing on both sides. oneCursor then asks what the device is and which edge of this screen leads to it.\n\n\
+Accept the pairing on both sides. The device then appears in the oneCursor window: drag it to the edge of this screen it sits beside.\n\n\
 iPhone: the pointer needs Settings › Accessibility › Touch › AssistiveTouch.\n\n\
 Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ctrl+Option+W toggles the last device, Left-Ctrl ×3 always returns to this Mac.";
 
@@ -326,6 +346,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         linked_log: String,
         /// Devices forgotten while still connected: not re-added until they disconnect.
         forgotten_live: BTreeSet<String>,
+        /// `ONECURSOR_SHOWCASE`: a sample desk of devices for screenshots, shown as
+        /// connected, kept in memory (saved to a temp file only); real hosts are ignored.
+        showcase: bool,
         demo: VecDeque<(f64, Command)>,
         demo_due: Option<f64>,
         demo_repeat_ms: f64,
@@ -681,6 +704,11 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             self.settings.by_id(id).map(|d| d.name.clone()).unwrap_or_else(|| format!("device {id}"))
         }
 
+        /// Connected, as the window shows it (every device, in the showcase).
+        fn shown_linked(&self, id: TargetId) -> bool {
+            self.showcase || self.engine.is_linked(id)
+        }
+
         fn save(&self) {
             if let Err(e) = self.settings.save(&self.settings_path) {
                 log!("could not save settings: {e}");
@@ -797,7 +825,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         /// A host that subscribed: register it if it's new (unless forgotten while still
         /// connected), and show it in the window to set up.
         fn adopt(&mut self, peer: &str) {
-            if self.mode != Mode::App || self.settings.by_peer(peer).is_some() || self.forgotten_live.contains(peer) {
+            if self.mode != Mode::App || self.showcase || self.settings.by_peer(peer).is_some() || self.forgotten_live.contains(peer) {
                 return;
             }
             let id = self.settings.register(peer);
@@ -821,10 +849,20 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             };
             let Some(name) = name else { return };
             let new_kind = match (kind, guess(&name)) {
-                // Classic HID hosts are Android (iPhone/iPad use Bluetooth LE).
-                (DeviceKind::Unknown, _) if classic.is_some() => DeviceKind::Android,
+                // Classic HID hosts: Android phones and tablets, and laptops, told
+                // apart by the class they announce (iPhone/iPad use Bluetooth LE).
+                (DeviceKind::Unknown, _) if classic.is_some() => {
+                    use oc_macos::classic::{ClassicHid, ClassicKind};
+                    match classic.and_then(ClassicHid::kind_of) {
+                        Some(ClassicKind::Tablet) => DeviceKind::AndroidTablet,
+                        Some(ClassicKind::Computer) => DeviceKind::Computer,
+                        _ if guess(&name) == Guess::Computer => DeviceKind::Computer,
+                        _ => DeviceKind::Android,
+                    }
+                }
                 (DeviceKind::Unknown, Guess::Iphone) => DeviceKind::Iphone,
                 (DeviceKind::Unknown, Guess::Ipad) => DeviceKind::Ipad,
+                (DeviceKind::Unknown, Guess::Computer) => DeviceKind::Computer,
                 (k, _) => k,
             };
             self.settings.identify(id, &name, new_kind, &peer);
@@ -1263,7 +1301,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         fn meter(&self) -> arrange::Meter {
             arrange::Meter {
                 bluetooth: self.bt_on,
-                connected: self.settings.devices.iter().filter(|d| self.engine.is_linked(d.id)).count(),
+                connected: self.settings.devices.iter().filter(|d| self.shown_linked(d.id)).count(),
                 memory: format!("{:.1} MB", crate::bench::footprint_now_mb()),
                 cpu: format!("{:.1}%", self.res.now),
             }
@@ -1271,7 +1309,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
 
         /// Everything the oneCursor window shows.
         fn window_model(&self) -> Model {
-            let active = self.engine.active_target();
+            let active = self.engine.active_target().or_else(|| self.showcase.then(|| self.settings.devices.first().map(|d| d.id)).flatten());
             let parents: BTreeMap<TargetId, Option<TargetId>> = self.settings.targets().iter().map(|t| (t.id, t.parent)).collect();
             let tiles = self
                 .settings
@@ -1286,7 +1324,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                         DeviceKind::Android => Shape::AndroidPhone,
                         DeviceKind::Ipad => Shape::Tablet,
                         DeviceKind::AndroidTablet => Shape::AndroidTablet,
-                        DeviceKind::AndroidTv | DeviceKind::Computer => Shape::Screen,
+                        DeviceKind::AndroidTv => Shape::Screen,
+                        DeviceKind::Computer => Shape::Laptop,
                         DeviceKind::Unknown => Shape::Unknown,
                     },
                     landscape: d.landscape,
@@ -1294,7 +1333,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     span: (d.span[0], d.span[1]),
                     parent: parents.get(&d.id).copied().flatten(),
                     chainable: d.is_ios(),
-                    connected: self.engine.is_linked(d.id),
+                    connected: self.shown_linked(d.id),
                     active: active == Some(d.id),
                 })
                 .collect::<Vec<Tile>>();
@@ -1420,7 +1459,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 }
                 return v;
             };
-            let linked = self.engine.is_linked(d.id);
+            let linked = self.shown_linked(d.id);
             let state = if self.engine.active_target() == Some(d.id) { "controlling now" } else if linked { "connected" } else { "not connected" };
             let shortcut = if n < 9 { format!(" · ⌃⌥{}", n + 1) } else { String::new() };
             let candidates = self.settings.attach_candidates(d.id);
@@ -1536,7 +1575,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                         .iter()
                         .enumerate()
                         .map(|(n, d)| {
-                            let linked = self.engine.is_linked(d.id);
+                            let linked = self.shown_linked(d.id);
                             let mut trailing = vec![Ctl::Status { text: if linked { "Connected".into() } else { "Offline".into() }, ok: linked }];
                             if n < 9 {
                                 trailing.push(Ctl::Keys(vec!["⌃".into(), "⌥".into(), format!("{}", n + 1)]));
@@ -1554,9 +1593,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             ));
             v.push(Block::Heading("Pair a new device".into()));
             v.push(Block::Steps(vec![
-                ("Open Bluetooth on the device".into(), "iPhone/iPad: Settings › Bluetooth. Android: Connected devices › Pair new device.".into()),
-                ("Tap your Mac's name".into(), "iPhone lists oneCursor under your Mac's own name. Nothing to install.".into()),
-                ("Push toward it".into(), "oneCursor asks where it sits. Push the pointer off that edge.".into()),
+                ("Open Bluetooth on the device".into(), "iPhone/iPad: Settings › Bluetooth. Android: Connected devices › Pair new device. Windows: Bluetooth & devices › Add device.".into()),
+                ("Pick your Mac's name".into(), "It shows up as a keyboard and mouse, under your Mac's own name. Nothing to install.".into()),
+                ("Push toward it".into(), "It appears in Arrange; drag it to where it sits, then push the pointer off that edge.".into()),
             ]));
             v.push(Block::Note("iPhone and iPad show the pointer only with Settings › Accessibility › Touch › AssistiveTouch turned on.".into()));
             v
@@ -1677,7 +1716,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                         .note("Bluetooth, permissions, devices and latency"),
                     Field::new("Log", vec![Ctl::Button { title: "Open".into(), tag: tag(A_LOG, 0, 0), look: BtnLook::Normal }])
                         .note("~/Library/Logs/oneCursor.log"),
-                    Field::new("Quit oneCursor", vec![Ctl::Button { title: "Quit".into(), tag: tag(A_QUIT, 0, 0), look: BtnLook::Danger }]),
+                    Field::new("Quit oneCursor", vec![Ctl::Button { title: "Quit".into(), tag: tag(A_QUIT, 0, 0), look: BtnLook::Normal }]),
                 ]),
             ]
         }
@@ -1815,7 +1854,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 v.push(MenuEntry::Title("No devices yet. Pair from the device's Bluetooth settings.".into()));
             }
             for (n, d) in self.settings.devices.iter().enumerate() {
-                let linked = self.engine.is_linked(d.id);
+                let linked = self.shown_linked(d.id);
                 let shortcut = if n < 9 { format!("   ⌃⌥{}", n + 1) } else { String::new() };
                 let dot = if active == Some(d.id) { "▶︎" } else if linked { "●" } else { "○" };
                 let mut sub = vec![
@@ -1956,7 +1995,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     d.name,
                     d.kind.label(),
                     self.settings.placement_label(d),
-                    if self.engine.is_linked(d.id) { "connected" } else { "not connected" }
+                    if self.shown_linked(d.id) { "connected" } else { "not connected" }
                 ));
             }
             s.push_str(&format!("\nSettings: {}\nLog: {}\n", self.settings_path.display(), self.log_path.display()));
@@ -2150,6 +2189,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             log!("settings unreadable ({e}); starting fresh");
             Settings::default()
         });
+        let showcase = std::env::var("ONECURSOR_SHOWCASE").is_ok();
+        let (settings, settings_path) =
+            if showcase { (showcase_settings(), std::env::temp_dir().join("onecursor-showcase.toml")) } else { (settings, settings_path) };
         log!(
             "oneCursor {} — {:?} mode, {} known device(s), layout {:?}",
             env!("CARGO_PKG_VERSION"),
@@ -2213,6 +2255,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 names_at: 0.0,
                 linked_log: String::new(),
                 forgotten_live: BTreeSet::new(),
+                showcase,
                 demo: VecDeque::new(),
                 demo_due: None,
                 demo_repeat_ms: o.repeat_s * 1000.0,
