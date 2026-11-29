@@ -153,6 +153,9 @@ details p{margin:-6px 0 20px;color:var(--muted);max-width:72ch;font-size:15px}
 .download li::before{content:counter(s);position:absolute;left:0;top:0;width:24px;height:24px;border-radius:50%;background:var(--text);color:#111;font:700 12px/24px var(--sans);text-align:center}
 .sum{margin-top:18px;font:12px/1.6 var(--mono);color:var(--faint);word-break:break-all}
 
+.works{display:flex;flex-wrap:wrap;align-items:center;gap:10px 22px;padding:26px 0;border-bottom:1px solid var(--line);font-weight:550}
+.works .dim{color:var(--faint);font-weight:400;font-size:13.5px;flex-basis:100%}
+.grid.uses{grid-template-columns:repeat(2,1fr)}
 footer{padding:40px 0 60px;color:var(--faint);font-size:13.5px}
 footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center}
 footer a{color:var(--muted);text-decoration:none}
@@ -175,7 +178,7 @@ nav .links+.btn{margin-left:0}
   nav .links+.btn{margin-left:auto}
   .nums{grid-template-columns:repeat(2,1fr)}
   .nums div{border-bottom:1px solid var(--line)}
-  .steps,.grid{grid-template-columns:1fr}
+  .steps,.grid,.grid.uses{grid-template-columns:1fr}
   .download{grid-template-columns:1fr}
   td:last-child{display:none}
 }
@@ -206,7 +209,7 @@ nav .links+.btn{margin-left:0}
   <div class="wrap">
     <div class="label"><b>v0.1.0</b> &nbsp;·&nbsp; free &amp; open source &nbsp;·&nbsp; macOS</div>
     <h1>One keyboard and pointer for your Mac <em>and the phone beside it.</em></h1>
-    <p class="lead">Push the pointer off the edge of your screen and it carries on onto your iPhone, iPad or Android. Type, click and scroll there, then push back. The phone just sees a Bluetooth keyboard and mouse, so there's nothing to install on it.</p>
+    <p class="lead">Push the pointer off the edge of your screen and it carries on onto your iPhone, iPad or Android phone. Type, click and scroll there, then push back. The phone just sees a Bluetooth keyboard and mouse, so there's nothing to install on it.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/mahendra-shah/oneCursor/releases/latest/download/oneCursor-0.1.0-macOS-arm64.dmg">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8.5M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>Download for Mac</a>
@@ -251,6 +254,14 @@ nav .links+.btn{margin-left:0}
   </div>
 </div>
 
+<div class="wrap">
+  <div class="works">
+    <span class="label">Works with</span>
+    <span>iPhone</span><span>iPad</span><span>Android phones</span><span>Android tablets</span>
+    <span class="dim">Bluetooth LE for Apple · classic Bluetooth for Android · nothing to install on the device</span>
+  </div>
+</div>
+
 <section id="how">
   <div class="wrap">
     <div class="label">01 &nbsp;How it works</div>
@@ -269,21 +280,36 @@ nav .links+.btn{margin-left:0}
     <h2>Lives in the menu bar. Opens into a proper window.</h2>
     <p class="sub">Your displays and devices drawn to scale, in real macOS points. Drag a device to an edge and the amber line shows exactly where the pointer will cross.</p>
     <div class="tabs" role="tablist" id="tabs">
-      <button role="tab" aria-selected="true">Arrange</button>
+      <button role="tab" aria-selected="true">Overview</button>
+      <button role="tab" aria-selected="false">Arrange</button>
       <button role="tab" aria-selected="false">Dragging</button>
       <button role="tab" aria-selected="false">Devices</button>
       <button role="tab" aria-selected="false">Feedback</button>
       <button role="tab" aria-selected="false">Shortcuts</button>
       <button role="tab" aria-selected="false">General</button>
     </div>
-    <div class="shot"><img id="shot" src="img/arrange.png" width="2360" height="1520" alt="The oneCursor window, Arrange page: the Mac's display with an iPhone on its right edge and the inspector open."></div>
+    <div class="shot"><img id="shot" src="img/overview.png" width="2360" height="1520" alt="The oneCursor window, Arrange page: the Mac's display with an iPhone on its right edge and the inspector open."></div>
     <p class="caption" id="caption"></p>
+  </div>
+</section>
+
+<section id="uses">
+  <div class="wrap">
+    <div class="label">03 &nbsp;Made for real work</div>
+    <h2>Your phone, without picking it up.</h2>
+    <p class="sub">Everything you do on the phone with your thumbs, you can now do with the keyboard and trackpad already under your hands.</p>
+    <div class="grid uses">
+      <div class="feat"><span class="label">Messages</span><h3>Reply properly</h3><p>Answer WhatsApp, Signal or SMS threads at full typing speed, with real shortcuts, then push back to your Mac mid-sentence.</p></div>
+      <div class="feat"><span class="label">Phone-only apps</span><h3>Work in apps that never came to the Mac</h3><p>Banking, delivery, ride and authenticator apps: click through them as if they were another window.</p></div>
+      <div class="feat"><span class="label">Development</span><h3>Test on the real device</h3><p>Fill forms, type into fields and tap through flows on an actual iPhone or Android while your code stays on screen.</p></div>
+      <div class="feat"><span class="label">Focus</span><h3>One set of hands, one desk</h3><p>No reaching, no unlocking, no switching keyboards. The phone becomes the next screen over.</p></div>
+    </div>
   </div>
 </section>
 
 <section id="features">
   <div class="wrap">
-    <div class="label">03 &nbsp;Features</div>
+    <div class="label">04 &nbsp;Features</div>
     <h2>The details that make it feel like one machine.</h2>
     <div class="grid">
       <div class="feat"><span class="label">Devices</span><h3>iPhone, iPad and Android</h3><p>On iPhone and iPad the pointer lands exactly where you crossed, at the same height. Android connects as a classic Bluetooth keyboard and mouse, which every Android supports. Pair as many as you like.</p></div>
@@ -298,7 +324,7 @@ nav .links+.btn{margin-left:0}
 
 <section id="footprint">
   <div class="wrap">
-    <div class="label">04 &nbsp;Footprint</div>
+    <div class="label">05 &nbsp;Footprint</div>
     <h2>Small enough to forget it's running.</h2>
     <p class="sub">Native Rust, no bundled runtime. It sleeps until there's input to send. Measured on a MacBook Pro, not estimated.</p>
     <table>
@@ -319,7 +345,7 @@ nav .links+.btn{margin-left:0}
 
 <section id="faq">
   <div class="wrap">
-    <div class="label">05 &nbsp;Questions</div>
+    <div class="label">06 &nbsp;Questions</div>
     <h2>Good to know.</h2>
     <div class="faq">
       <details><summary>Do I need to install anything on the phone?</summary><p>No. oneCursor makes your Mac look like a Bluetooth keyboard and mouse, which iOS, iPadOS and Android support out of the box. You pair it once from the phone's Bluetooth settings.</p></details>
@@ -337,9 +363,9 @@ nav .links+.btn{margin-left:0}
 <section id="download">
   <div class="wrap download">
     <div>
-      <div class="label">06 &nbsp;Download</div>
+      <div class="label">07 &nbsp;Download</div>
       <h2>Try it with the phone on your desk.</h2>
-      <p class="sub">Version 0.1.0 for Macs with Apple silicon, macOS 13 or later. iPhone and iPad on iOS 13+, or any recent Android phone or tablet.</p>
+      <p class="sub">Version 0.1.0 for Macs with Apple silicon, macOS 13 or later. Android support is in the source today and in the next release. iPhone and iPad on iOS 13+, or any recent Android phone or tablet.</p>
       <div class="cta">
         <a class="btn primary" href="https://github.com/mahendra-shah/oneCursor/releases/latest/download/oneCursor-0.1.0-macOS-arm64.dmg">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8.5M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>Download oneCursor 0.1.0</a>
@@ -372,6 +398,7 @@ nav .links+.btn{margin-left:0}
 // ───── Screenshot tabs ─────
 (() => {
   const shots = [
+    ["overview.png", "Every device you've paired, drawn where it sits around your Mac: two iPhones and an Android phone here, each with its own edge.", "The Arrange page showing an iPhone and an Android phone on the left edge and another iPhone on the right."],
     ["arrange.png", "Arrange: your displays and every device, to scale. The coloured line on the edge is where the pointer crosses; the inspector holds the selected device's settings.", "The Arrange page with an iPhone on the right edge of the Mac's display."],
     ["drag.png", "Drag a device and it snaps to the nearest edge. The dashed outline shows where it will land; drop it on an edge that's taken and the two share it.", "Dragging the iPhone to the bottom edge, with an amber outline where it will land."],
     ["devices.png", "Devices: what's paired, whether it's connected, and its shortcut. Pairing takes three steps on the phone itself.", "The Devices page listing a connected iPhone and three pairing steps."],

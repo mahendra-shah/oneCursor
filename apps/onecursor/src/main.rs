@@ -2305,7 +2305,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     runloop::after(1.0, move || drag_test(mtm, dir, 0));
                 }
                 if let Ok(path) = std::env::var("ONECURSOR_SNAPSHOT") {
-                    runloop::after(1.0, move || debug_snapshots(mtm, &path));
+                    runloop::after(6.0, move || debug_snapshots(mtm, &path));
                 }
             },
             move || open_window(mtm, None),
