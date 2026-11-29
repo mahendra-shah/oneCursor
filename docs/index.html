@@ -3,184 +3,252 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>oneCursor — your Mac's keyboard and pointer, on the phone beside it</title>
-<meta name="description" content="Push the pointer off the edge of your Mac's screen and it carries on onto your iPhone, iPad or Android. Free, open source, nothing to install on the phone.">
+<title>oneCursor — one keyboard and trackpad for every screen on your desk</title>
+<meta name="description" content="Push the pointer off the edge of your Mac and keep going onto your work laptop, iPad, iPhone or Android. Free, open source, nothing to install on the other device.">
 <meta property="og:title" content="oneCursor">
-<meta property="og:description" content="Push the pointer off the edge of your Mac's screen and it carries on onto your iPhone, iPad or Android. Nothing to install on the phone.">
+<meta property="og:description" content="One keyboard and trackpad for every screen on your desk. Push past the edge of your Mac onto your laptop, tablet or phone.">
 <meta property="og:image" content="https://mahendra-shah.github.io/oneCursor/img/og.png">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0c0c0c">
+<meta name="theme-color" content="#0b0b0c">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="apple-touch-icon" href="img/icon.png">
 <style>
+/* Tokens. Contrast on --bg: text 16.2:1, text2 7.6:1, text3 5.7:1, amber 10.7:1. */
 :root{
-  --bg:#0c0c0c; --s1:#121212; --s2:#161616; --s3:#1a1a1a; --line:#242424; --line2:#2e2e2e;
-  --text:#e8e8e8; --muted:#8f8f8f; --faint:#5e5e5e; --amber:#ffb000; --ok:#57c785;
+  --bg:#0b0b0c; --raised:#141416; --raised2:#1b1b1e; --line:#26262a; --line2:#34343a;
+  --text:#ececec; --text2:#a1a1a1; --text3:#8a8a8a; --amber:#ffb000; --ok:#57c785;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif;
   --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
-  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif;
-  --w:1120px;
+  --w:1180px;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:inherit}
 img{max-width:100%;display:block}
-code{font:13px var(--mono);color:#bdbdbd}
+h1,h2,h3{text-wrap:balance}
+.intro p,.card p{text-wrap:pretty}
+code{font:14px var(--mono);color:var(--text2)}
 .wrap{max-width:var(--w);margin:0 auto;padding:0 28px}
-.label{font:500 11px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
-.label b{color:var(--amber);font-weight:500}
-kbd{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:5px;background:#1f1f1f;border:1px solid #3a3a3a;box-shadow:0 1px 0 #3a3a3a;font:500 11.5px/1 var(--mono);color:var(--text);vertical-align:1px}
+:focus-visible{outline:2px solid var(--amber);outline-offset:3px;border-radius:6px}
+kbd{display:inline-grid;place-items:center;min-width:24px;height:24px;padding:0 7px;border-radius:6px;background:#1f1f22;border:1px solid #3a3a40;box-shadow:0 1px 0 #3a3a40;font:500 12px/1 var(--mono);color:var(--text);vertical-align:1px}
 
-/* Nav */
-nav{position:sticky;top:0;z-index:50;background:rgba(12,12,12,.86);backdrop-filter:saturate(1.4) blur(10px);-webkit-backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line)}
-nav .wrap{display:flex;align-items:center;gap:28px;height:60px}
-.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-weight:600;letter-spacing:.01em}
-.brand img{width:30px;height:30px}
-nav .links{display:flex;gap:22px;margin-left:auto;font-size:14px}
-nav .links a{color:var(--muted);text-decoration:none}
+/* Nav: the one floating layer, so the only blur on the page. */
+nav{position:sticky;top:0;z-index:50;background:rgba(11,11,12,.8);backdrop-filter:saturate(1.6) blur(14px);-webkit-backdrop-filter:saturate(1.6) blur(14px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:28px;height:56px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-weight:600;font-size:16px}
+.brand img{width:28px;height:28px}
+nav .links{display:flex;gap:26px;margin-left:auto;font-size:14px}
+nav .links a{color:var(--text2);text-decoration:none}
 nav .links a:hover{color:var(--text)}
-.btn{display:inline-flex;align-items:center;gap:9px;height:40px;padding:0 18px;border-radius:7px;font:600 14.5px/1 var(--sans);text-decoration:none;border:1px solid var(--line2);background:#1c1c1c;color:var(--text);transition:filter .15s,transform .1s;white-space:nowrap}
-.btn:hover{filter:brightness(1.2)}
+
+.btn{display:inline-flex;align-items:center;gap:9px;height:44px;padding:0 22px;border-radius:999px;font:600 16px/1 var(--sans);text-decoration:none;border:1px solid var(--line2);background:var(--raised2);color:var(--text);transition:filter .15s,transform .1s;white-space:nowrap}
+.btn:hover{filter:brightness(1.25)}
 .btn:active{transform:translateY(1px)}
-.btn.primary{background:var(--amber);border-color:transparent;color:#131313}
-.btn.primary:hover{filter:brightness(1.06)}
-.btn.small{height:34px;padding:0 14px;font-size:13.5px}
-.btn svg{width:16px;height:16px}
+.btn.primary{background:var(--amber);border-color:transparent;color:#121212}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.small{height:32px;padding:0 14px;font-size:13.5px}
+.btn svg{width:17px;height:17px}
 
 /* Hero */
-.hero{position:relative;padding:72px 0 40px;overflow:hidden;border-bottom:1px solid var(--line)}
-.hero::before{content:"";position:absolute;inset:0;background:linear-gradient(#171717 1px,transparent 1px) 0 0/24px 24px,linear-gradient(90deg,#171717 1px,transparent 1px) 0 0/24px 24px;mask-image:linear-gradient(#000 0,#000 55%,transparent 100%);-webkit-mask-image:linear-gradient(#000 0,#000 55%,transparent 100%);pointer-events:none}
-.hero .wrap{position:relative}
-.hero h1{font-size:clamp(34px,5.2vw,58px);line-height:1.04;letter-spacing:-.025em;font-weight:650;margin:18px 0 0;max-width:17ch}
-.hero h1 em{font-style:normal;color:var(--amber)}
-.hero p.lead{font-size:clamp(17px,1.7vw,19px);color:#b8b8b8;max-width:58ch;margin:22px 0 0}
-.cta{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:30px}
-.cta .meta{font:12px/1.4 var(--mono);color:var(--faint);margin-left:6px}
-.fine{font-size:13px;color:var(--faint);margin-top:16px}
+.hero{padding:96px 0 0;text-align:center}
+.eyebrow{font-size:15px;font-weight:600;color:var(--text2)}
+.hero h1{font-size:clamp(38px,6.2vw,80px);line-height:1.04;letter-spacing:-.035em;font-weight:700;margin:14px auto 0}
+.hero h1 span{color:var(--text2)}
+.hero .lead{font-size:clamp(18px,2vw,22px);line-height:1.45;color:var(--text2);max-width:40ch;margin:26px auto 0}
+.cta{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:12px;margin-top:34px}
+.meta{font-size:13.5px;color:var(--text3);margin-top:16px}
 
 /* Demo */
-.demo{position:relative;margin-top:54px;border:1px solid var(--line);border-radius:12px;background:var(--s1);overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:pan-y}
-.demo.live .stage{cursor:none}
-.demo .bar{display:flex;align-items:center;gap:18px;height:34px;padding:0 14px;border-bottom:1px solid var(--line);font:11px/1 var(--mono);letter-spacing:.08em;color:var(--faint);text-transform:uppercase;white-space:nowrap;overflow:hidden}
-.demo .bar i{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:7px;vertical-align:0}
-.demo .bar .sp{flex:1}
-.demo .bar b{color:var(--text);font-weight:500}
-.demo .bar .amb{color:var(--amber)}
-.stage{position:relative;height:clamp(300px,44vw,470px);background:linear-gradient(#161616 1px,transparent 1px) 0 0/20px 20px,linear-gradient(90deg,#161616 1px,transparent 1px) 0 0/20px 20px,#101010}
-.mac{position:absolute;left:7%;top:12%;width:62%;height:76%;border:1px solid #3d3d3d;border-radius:6px;background:#151515;overflow:hidden}
-.mac .mb{height:16px;border-bottom:1px dashed #2f2f2f;display:flex;align-items:center;gap:12px;padding:0 10px;font:9px/1 var(--mono);color:#4f4f4f;letter-spacing:.08em}
-.mac .win{position:absolute;border:1px solid #2a2a2a;border-radius:5px;background:#181818}
-.mac .win .tl{height:16px;border-bottom:1px solid #252525;display:flex;gap:5px;align-items:center;padding:0 7px}
-.mac .win .tl i{width:6px;height:6px;border-radius:50%;background:#333;display:block}
-.mac .win .ln{height:5px;border-radius:3px;background:#242424;margin:9px 12px 0}
-.mac .tag{position:absolute;left:12px;bottom:10px;font:10px/1 var(--mono);color:#555;letter-spacing:.1em}
-.seam{position:absolute;top:12%;height:76%;width:2px;background:var(--amber);box-shadow:0 0 10px rgba(255,176,0,.55);transform-origin:center}
-.seam.flash{animation:flash .6s ease-out}
-@keyframes flash{0%{box-shadow:0 0 30px 6px rgba(255,176,0,.9)}100%{box-shadow:0 0 10px rgba(255,176,0,.55)}}
-.fan{position:absolute;pointer-events:none;opacity:.06}
-.phone{position:absolute;top:14%;height:72%;aspect-ratio:9/19.5;border:1px solid #5a5a5a;border-radius:22px;background:#151515;padding:5px}
-.phone .scr{position:relative;width:100%;height:100%;border-radius:17px;background:#1b1b1b;overflow:hidden}
-.phone .isl{position:absolute;top:8px;left:50%;width:32%;height:9px;transform:translateX(-50%);border:1px solid #555;border-radius:9px}
-.phone .app{position:absolute;inset:30px 12px 12px}
-.phone .app .t{font:600 13px/1.2 var(--sans);color:#ddd}
-.phone .app .d{font:9.5px/1 var(--mono);color:#555;margin-top:5px;letter-spacing:.06em}
-.phone .note{margin-top:12px;font:13px/1.45 var(--sans);color:#cfcfcf;word-break:break-word;min-height:3em}
-.phone .caret{display:inline-block;width:1.5px;height:1.05em;background:var(--amber);vertical-align:-2px;margin-left:1px;animation:blink 1s steps(1) infinite;opacity:0}
-.phone.on .caret{opacity:1}
+.demo{margin:64px auto 0;max-width:1100px;text-align:left}
+.picker{display:flex;justify-content:center;gap:4px;margin:0 auto 18px;padding:4px;border:1px solid var(--line);border-radius:999px;background:var(--raised);width:max-content;max-width:100%;overflow-x:auto}
+.picker button{all:unset;cursor:pointer;padding:9px 16px;border-radius:999px;font:500 14px/1 var(--sans);color:var(--text2);white-space:nowrap}
+.picker button:hover{color:var(--text)}
+.picker button[aria-pressed=true]{background:#2a2a2f;color:var(--text)}
+.picker button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
+.box{position:relative;border:1px solid var(--line);border-radius:22px;background:radial-gradient(120% 90% at 50% 0%,#17171a 0%,#0f0f11 70%);overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:pan-y}
+.box .bar{display:flex;align-items:center;gap:18px;height:40px;padding:0 18px;border-bottom:1px solid var(--line);font:12px/1 var(--mono);color:var(--text3);white-space:nowrap;overflow:hidden}
+.box .bar i{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:8px}
+.box .bar .sp{flex:1}
+.box .bar b{color:var(--text);font-weight:500}
+.box .bar .amb{color:var(--amber)}
+.box.live .stage{cursor:none}
+.stage{position:relative;aspect-ratio:2.15/1;min-height:300px}
+.desk{position:absolute;left:0;right:0;bottom:11%;height:1px;background:linear-gradient(90deg,transparent,#2c2c31 15%,#2c2c31 85%,transparent)}
+.tag{position:absolute;left:50%;transform:translateX(-50%);bottom:-30px;font:12px/1 var(--sans);color:var(--text3);white-space:nowrap}
+.tag.on{color:var(--amber)}
+
+/* Laptops: a lid (bezel + screen) over a thin deck. */
+.lap{position:absolute;bottom:11%}
+.lap .lid{background:#1d1d20;border:1px solid #45454c;border-radius:12px 12px 3px 3px;padding:2.2% 2.2% 3%}
+.lap .scr{position:relative;aspect-ratio:16/10;border-radius:4px;overflow:hidden;background:#141416}
+.lap .deck{height:10px;margin:0 -6%;background:linear-gradient(#3a3a40,#232327);border-radius:0 0 10px 10px;position:relative}
+.lap .deck::after{content:"";position:absolute;left:42%;right:42%;top:0;height:3px;background:#17171a;border-radius:0 0 4px 4px}
+#mac{left:5%;width:51%}
+.dev.laptop{left:64%;width:31%}
+.dev.laptop .lid{background:#202024;border-color:#4a4a52;border-radius:8px 8px 2px 2px;padding:3.2% 3.2% 4%}
+.dev.laptop .deck{background:linear-gradient(#34343a,#202024);border-radius:0 0 6px 6px}
+
+/* Tablets and phones stand on the desk. */
+.dev.tab,.dev.phone{position:absolute;bottom:11%}
+.dev.tab{left:65%;width:29%}
+.dev.tab .lid{background:#1d1d20;border:1px solid #4a4a52;border-radius:18px;padding:3.4%}
+.dev.tab .scr{position:relative;aspect-ratio:4/3;border-radius:9px;overflow:hidden;background:#141416}
+.dev.phone{left:72%;height:66%;aspect-ratio:9/19.5}
+.dev.phone .lid{height:100%;background:#1d1d20;border:1px solid #4a4a52;border-radius:26px;padding:6%}
+.dev.phone.android .lid{border-radius:16px;padding:5%}
+.dev.phone .scr{position:relative;height:100%;border-radius:20px;overflow:hidden;background:#141416}
+.dev.phone.android .scr{border-radius:11px}
+.dev .deck{display:none}
+.dev.laptop .deck{display:block}
+.isl{position:absolute;top:7px;left:50%;width:30%;height:9px;transform:translateX(-50%);border-radius:9px;background:#000;border:1px solid #2b2b2f}
+.hole{position:absolute;top:8px;left:50%;width:8px;height:8px;margin-left:-4px;border-radius:50%;background:#000;border:1px solid #2b2b2f}
+.dev.on .lid{border-color:#8a8a90}
+
+/* Screen contents */
+.mbar{height:14px;background:#1a1a1d;border-bottom:1px solid #232327;display:flex;align-items:center;gap:10px;padding:0 9px}
+.mbar i{display:block;height:4px;border-radius:2px;background:#33333a}
+.win{position:absolute;border:1px solid #2a2a30;border-radius:6px;background:#1a1a1d;overflow:hidden}
+.win .tl{height:15px;border-bottom:1px solid #26262b;display:flex;gap:4px;align-items:center;padding:0 7px}
+.win .tl i{width:6px;height:6px;border-radius:50%;background:#34343a;display:block}
+.win .ln{height:5px;border-radius:3px;background:#28282e;margin:9px 11px 0}
+.win .ln.a{background:#3b3324}
+.app{position:absolute;inset:0;padding:8% 7%;font-family:var(--sans)}
+.app .h{font:600 clamp(10px,1.25vw,15px)/1.2 var(--sans);color:#e2e2e2}
+.app .s{font:clamp(8px,.85vw,11px)/1.3 var(--sans);color:#8a8a8a;margin-top:4px}
+.app .row{font:clamp(8px,.85vw,11px)/1.3 var(--sans);color:#9a9a9a;border-bottom:1px solid #26262b;padding:5px 0}
+.app .field{margin-top:8px;font:clamp(9.5px,1.05vw,13px)/1.45 var(--sans);color:#d8d8d8;word-break:break-word;min-height:3em}
+.app .bubble{display:inline-block;max-width:85%;margin-top:10px;padding:6px 9px;border-radius:12px;background:#2a2a2f;font:clamp(9px,.9vw,12px)/1.35 var(--sans);color:#d8d8d8}
+.app .input{position:absolute;left:7%;right:7%;bottom:6%;border:1px solid #303036;border-radius:14px;padding:6px 9px;font:clamp(9px,.95vw,12px)/1.4 var(--sans);color:#e0e0e0;min-height:2.2em;word-break:break-word}
+.caret{display:inline-block;width:1.5px;height:1.05em;background:var(--amber);vertical-align:-2px;margin-left:1px;animation:blink 1s steps(1) infinite;opacity:0}
+.dev.on .caret{opacity:1}
 @keyframes blink{50%{visibility:hidden}}
-.phone .id{position:absolute;left:10px;top:-22px;font:10px/1 var(--mono);color:var(--amber);letter-spacing:.08em;white-space:nowrap}
-.phone .tab{position:absolute;left:50%;bottom:-11px;width:20px;height:3px;margin-left:-10px;background:var(--amber)}
-.phone.on{border-color:#8a8a8a}
+
+.seam{position:absolute;width:2px;background:var(--amber);box-shadow:0 0 12px rgba(255,176,0,.55);border-radius:1px}
+.seam.flash{animation:flash .6s ease-out}
+@keyframes flash{0%{box-shadow:0 0 34px 7px rgba(255,176,0,.9)}100%{box-shadow:0 0 12px rgba(255,176,0,.55)}}
+.fan{position:absolute;left:0;top:0;pointer-events:none;opacity:.07}
 .ptr{position:absolute;left:0;top:0;width:18px;height:26px;pointer-events:none;z-index:5;filter:drop-shadow(0 1px 1px rgba(0,0,0,.6));transition:opacity .15s}
-.ptr.ios{width:22px;height:22px;border-radius:50%;background:rgba(220,220,220,.55);border:1.5px solid rgba(255,255,255,.75);filter:none}
+.ptr.touch{width:22px;height:22px;border-radius:50%;background:rgba(220,220,220,.55);border:1.5px solid rgba(255,255,255,.8);filter:none}
 .ring{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border:1.5px solid var(--amber);border-radius:50%;pointer-events:none;animation:ring .7s ease-out forwards;z-index:4}
 @keyframes ring{to{transform:scale(6);opacity:0}}
-.hint{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);font:12px/1 var(--mono);color:var(--muted);background:rgba(16,16,16,.9);border:1px solid var(--line2);border-radius:6px;padding:9px 12px;white-space:nowrap;transition:opacity .3s;letter-spacing:.02em}
-.hint kbd{height:19px;min-width:19px;font-size:10.5px}
+.hint{position:absolute;left:50%;top:16px;transform:translateX(-50%);font:13px/1 var(--sans);color:var(--text2);background:rgba(20,20,22,.92);border:1px solid var(--line2);border-radius:999px;padding:9px 14px;white-space:nowrap;transition:opacity .3s;z-index:6}
+.hint kbd{height:20px;min-width:20px;font-size:11px}
+.fine{font-size:13.5px;color:var(--text3);margin:18px 0 0;text-align:center}
 
-/* Numbers */
-.nums{display:grid;grid-template-columns:repeat(5,1fr);border-bottom:1px solid var(--line)}
-.nums div{padding:26px 22px;border-right:1px solid var(--line)}
-.nums div:last-child{border-right:0}
-.nums b{display:block;font:600 26px/1.1 var(--mono);letter-spacing:-.02em}
-.nums span{display:block;color:var(--muted);font-size:13px;margin-top:6px}
+/* Works with */
+.works{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-top:110px;padding:34px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.works div{display:flex;flex-direction:column;align-items:center;gap:12px;font-size:15px;font-weight:600;text-align:center}
+.works svg{height:40px;width:auto;stroke:var(--text2);fill:none;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.works small{display:block;font-size:13px;font-weight:400;color:var(--text3);margin-top:-6px}
+.soon{display:inline-block;margin-left:6px;padding:3px 8px;border-radius:999px;border:1px solid #4a3a12;background:#211a08;color:#ffc94d;font:600 11.5px/1.2 var(--sans);vertical-align:2px;white-space:nowrap}
+.picker .soon{margin-left:6px;padding:2px 6px;font-size:10.5px;vertical-align:1px}
+.works-note{text-align:center;color:var(--text3);font-size:14px;margin:18px 0 0}
 
 /* Sections */
-section{padding:96px 0;border-bottom:1px solid var(--line)}
-h2{font-size:clamp(28px,3.4vw,40px);line-height:1.1;letter-spacing:-.02em;font-weight:650;margin:16px 0 0;max-width:22ch}
-.sub{color:#a9a9a9;font-size:17px;max-width:60ch;margin:16px 0 0}
+section{padding:130px 0 0}
+.intro{text-align:center;max-width:820px;margin:0 auto}
+h2{font-size:clamp(34px,4.6vw,56px);line-height:1.05;letter-spacing:-.03em;font-weight:700;margin:0}
+.intro p{font-size:clamp(17px,1.6vw,21px);color:var(--text2);margin:20px auto 0;max-width:46ch;line-height:1.5}
+.kicker{font-size:15px;font-weight:600;color:var(--text2);margin-bottom:12px}
 
-.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:44px}
-.step{border:1px solid var(--line);border-radius:10px;background:var(--s2);padding:22px 22px 24px}
-.step .n{font:500 12px/1 var(--mono);color:var(--amber);letter-spacing:.1em}
-.step h3{font-size:18px;margin:14px 0 8px;letter-spacing:-.01em}
-.step p{margin:0;color:var(--muted);font-size:14.5px}
+/* Uses */
+.uses{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:56px}
+.card{background:var(--raised);border:1px solid var(--line);border-radius:22px;padding:30px 30px 32px}
+.card h3{font-size:22px;line-height:1.2;letter-spacing:-.015em;margin:18px 0 10px}
+.card p{margin:0;color:var(--text2);font-size:16px}
+.card .ico{height:34px;width:auto;stroke:var(--text2);fill:none;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.card.big{grid-column:1/-1;display:grid;grid-template-columns:1.05fr 1fr;gap:40px;align-items:center;padding:44px}
+.card.big h3{font-size:clamp(26px,3vw,36px);margin-top:0}
+.card.big p{font-size:18px}
+.duo{position:relative;aspect-ratio:16/8.6}
+.duo svg{width:100%;height:100%}
 
-.shot{margin-top:20px;border:1px solid var(--line2);border-radius:12px;overflow:hidden;background:#151515;box-shadow:0 30px 80px rgba(0,0,0,.55)}
-.tabs{display:flex;gap:2px;margin-top:40px;padding:3px;border:1px solid var(--line);border-radius:9px;background:#141414;width:max-content;max-width:100%;overflow-x:auto}
-.tabs button{all:unset;cursor:pointer;padding:8px 14px;border-radius:6px;font:500 13.5px/1 var(--sans);color:var(--muted);white-space:nowrap}
+/* Steps: a real sequence, so numbered. */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:56px}
+.step{border-top:2px solid var(--line2);padding:22px 4px 0}
+.step .n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--text);color:#111;font:700 14px/1 var(--sans)}
+.step h3{font-size:21px;margin:16px 0 8px;letter-spacing:-.01em}
+.step p{margin:0;color:var(--text2);font-size:16px}
+
+/* The app */
+.tabs{display:flex;gap:4px;margin:48px auto 0;padding:4px;border:1px solid var(--line);border-radius:999px;background:var(--raised);width:max-content;max-width:100%;overflow-x:auto}
+.tabs button{all:unset;cursor:pointer;padding:9px 16px;border-radius:999px;font:500 14px/1 var(--sans);color:var(--text2);white-space:nowrap}
 .tabs button:hover{color:var(--text)}
-.tabs button[aria-selected=true]{background:#262626;color:var(--amber)}
+.tabs button[aria-selected=true]{background:#2a2a2f;color:var(--text)}
 .tabs button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
-.shot img{width:100%;height:auto;aspect-ratio:2360/1520}
-.caption{margin-top:14px;color:var(--muted);font-size:14.5px;min-height:3em;max-width:80ch}
+.shot{margin-top:26px;border:1px solid var(--line2);border-radius:16px;overflow:hidden;background:#151515;box-shadow:0 40px 100px rgba(0,0,0,.6)}
+.shot img{width:100%;height:auto}
+.caption{margin:18px auto 0;color:var(--text2);font-size:16px;min-height:3em;max-width:70ch;text-align:center}
 
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:44px}
-.feat{background:var(--s2);padding:26px 24px 28px}
-.feat .label{display:block}
-.feat h3{font-size:17.5px;margin:12px 0 8px;letter-spacing:-.01em}
-.feat p{margin:0;color:var(--muted);font-size:14.5px}
+/* Details */
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:56px}
+.grid .card{padding:28px}
+.grid .card h3{font-size:19px;margin:0 0 8px}
+.grid .card p{font-size:15.5px}
 
-table{width:100%;border-collapse:collapse;margin-top:40px;font-size:14.5px}
+/* Footprint */
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:16px;margin-top:56px}
+.stat{background:var(--raised);border:1px solid var(--line);border-radius:18px;padding:24px 22px}
+.stat b{display:block;font:600 30px/1.1 var(--sans);letter-spacing:-.02em}
+.stat span{display:block;color:var(--text2);font-size:14px;margin-top:6px}
+table{width:100%;border-collapse:collapse;margin-top:28px;font-size:15px}
 th,td{text-align:left;padding:14px 16px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font:500 11px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--faint);padding-top:0}
-td:first-child{color:var(--muted);width:30%}
+th{font-size:13px;font-weight:600;color:var(--text3)}
+td:first-child{color:var(--text2);width:30%}
 td:nth-child(2){font-family:var(--mono);font-size:14px;color:var(--text);width:28%}
-td:last-child{color:var(--faint);font-size:13.5px}
+td:last-child{color:var(--text3);font-size:14px}
 
-.faq{margin-top:36px;border-top:1px solid var(--line)}
+/* FAQ */
+.faq{max-width:820px;margin:48px auto 0;border-top:1px solid var(--line)}
 details{border-bottom:1px solid var(--line)}
-summary{list-style:none;cursor:pointer;padding:20px 0;font-size:16.5px;font-weight:550;display:flex;justify-content:space-between;gap:20px}
+summary{list-style:none;cursor:pointer;padding:22px 0;font-size:18px;font-weight:600;display:flex;justify-content:space-between;gap:20px}
 summary::-webkit-details-marker{display:none}
-summary::after{content:"+";font:400 20px/1 var(--mono);color:var(--faint)}
-details[open] summary::after{content:"–";color:var(--amber)}
-details p{margin:-6px 0 20px;color:var(--muted);max-width:72ch;font-size:15px}
+summary::after{content:"+";font:400 24px/1 var(--sans);color:var(--text3);transition:transform .2s}
+details[open] summary::after{transform:rotate(45deg)}
+details p{margin:-6px 0 22px;color:var(--text2);max-width:68ch;font-size:16px}
 
-.download{display:grid;grid-template-columns:1.1fr 1fr;gap:48px;align-items:start}
-.download ol{margin:0;padding:0;list-style:none;counter-reset:s}
-.download li{counter-increment:s;position:relative;padding:0 0 18px 40px;color:#b8b8b8;font-size:15px}
-.download li::before{content:counter(s);position:absolute;left:0;top:0;width:24px;height:24px;border-radius:50%;background:var(--text);color:#111;font:700 12px/24px var(--sans);text-align:center}
-.sum{margin-top:18px;font:12px/1.6 var(--mono);color:var(--faint);word-break:break-all}
+/* Download */
+.download{margin-top:0;text-align:center}
+.dl{background:var(--raised);border:1px solid var(--line);border-radius:28px;padding:64px 40px;margin-top:0}
+.dl img{width:88px;height:88px;margin:0 auto 22px}
+.dl ol{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;text-align:left;margin:48px 0 0;padding:0;list-style:none;counter-reset:s}
+.dl li{counter-increment:s;color:var(--text2);font-size:15px;border-top:1px solid var(--line2);padding-top:16px}
+.dl li::before{content:counter(s);display:block;font-weight:700;color:var(--text);margin-bottom:6px}
+.sum{margin-top:22px;font:12.5px/1.6 var(--mono);color:var(--text3);word-break:break-all}
 
-.works{display:flex;flex-wrap:wrap;align-items:center;gap:10px 22px;padding:26px 0;border-bottom:1px solid var(--line);font-weight:550}
-.works .dim{color:var(--faint);font-weight:400;font-size:13.5px;flex-basis:100%}
-.grid.uses{grid-template-columns:repeat(2,1fr)}
-footer{padding:40px 0 60px;color:var(--faint);font-size:13.5px}
-footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center}
-footer a{color:var(--muted);text-decoration:none}
+footer{padding:90px 0 60px;color:var(--text3);font-size:14px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;border-top:1px solid var(--line);padding-top:28px}
+footer a{color:var(--text2);text-decoration:none}
 footer a:hover{color:var(--text)}
 footer .brand{color:var(--text)}
 
-nav .wrap>.btn{margin-left:auto}
-nav .links+.btn{margin-left:0}
-@media (max-width:640px){
-  .mac{left:5%;width:50%}
-  .demo .bar .dev,.demo .bar .kg{display:none}
-  .hint{white-space:normal;width:88%;text-align:center;line-height:1.4;font-size:11px}
-  .phone{border-radius:16px;padding:4px}
-  .phone .scr{border-radius:12px}
-  .phone .app{inset:24px 8px 8px}
-  .phone .note{font-size:11.5px}
-}
-@media (max-width:900px){
+@media (max-width:1000px){
   nav .links{display:none}
-  nav .links+.btn{margin-left:auto}
-  .nums{grid-template-columns:repeat(2,1fr)}
-  .nums div{border-bottom:1px solid var(--line)}
-  .steps,.grid,.grid.uses{grid-template-columns:1fr}
-  .download{grid-template-columns:1fr}
+  nav .wrap>.btn{margin-left:auto}
+  .uses,.grid{grid-template-columns:1fr 1fr}
+  .card.big{grid-template-columns:1fr;padding:32px}
+  .stats{grid-template-columns:repeat(3,1fr)}
+  .dl ol{grid-template-columns:1fr 1fr}
+}
+@media (max-width:700px){
+  .hero{padding-top:64px}
+  .stage{aspect-ratio:1.35/1}
+  #mac{left:3%;width:56%}
+  .lap .deck{margin:0 -3%}
+  .dev.laptop{left:64%;width:33%}
+  .dev.tab{left:64%;width:33%}
+  .dev.phone{left:70%;height:52%}
+  .box .bar .dev-l,.box .bar .kg{display:none}
+  .hint{white-space:normal;width:86%;text-align:center;line-height:1.4;font-size:12px;border-radius:12px}
+  .works{grid-template-columns:repeat(3,1fr);row-gap:28px}
+  .uses,.grid,.steps{grid-template-columns:1fr}
+  .stats{grid-template-columns:1fr 1fr}
+  .dl{padding:44px 22px}
+  .dl ol{grid-template-columns:1fr}
   td:last-child{display:none}
+  .tag{font-size:10.5px;bottom:-24px}
 }
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
@@ -190,14 +258,14 @@ nav .links+.btn{margin-left:0}
 </head>
 <body>
 
-<nav>
+<nav aria-label="Main">
   <div class="wrap">
     <a class="brand" href="#top"><img src="img/icon.png" alt="">oneCursor</a>
     <div class="links">
+      <a href="#uses">Uses</a>
       <a href="#how">How it works</a>
       <a href="#app">The app</a>
-      <a href="#features">Features</a>
-      <a href="#footprint">Footprint</a>
+      <a href="#details">Details</a>
       <a href="#faq">FAQ</a>
       <a href="https://github.com/mahendra-shah/oneCursor">GitHub</a>
     </div>
@@ -205,139 +273,180 @@ nav .links+.btn{margin-left:0}
   </div>
 </nav>
 
+<main>
 <header class="hero" id="top">
   <div class="wrap">
-    <div class="label"><b>v0.1.0</b> &nbsp;·&nbsp; free &amp; open source &nbsp;·&nbsp; macOS</div>
-    <h1>One keyboard and pointer for your Mac <em>and the phone beside it.</em></h1>
-    <p class="lead">Push the pointer off the edge of your screen and it carries on onto your iPhone, iPad or Android phone. Type, click and scroll there, then push back. The phone just sees a Bluetooth keyboard and mouse, so there's nothing to install on it.</p>
+    <div class="eyebrow">oneCursor for Mac · free and open source</div>
+    <h1>One keyboard. One trackpad.<br><span>Every screen on your desk.</span></h1>
+    <p class="lead">Push the pointer off the edge of your Mac and keep going, onto your work laptop, your iPad or your phone. Type and click there, then push back. There's nothing to install on the other device.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/mahendra-shah/oneCursor/releases/latest/download/oneCursor-0.1.0-macOS-arm64.dmg">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8.5M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>Download for Mac</a>
-      <a class="btn" href="https://github.com/mahendra-shah/oneCursor">
-        <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a>
-      <span class="meta">Apple silicon · macOS 13+ · 1.1 MB</span>
+      <a class="btn primary" href="https://github.com/mahendra-shah/oneCursor/releases/latest/download/oneCursor-0.2.0-macOS-arm64.dmg">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8.5M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>Download for Mac</a>
+      <a class="btn" href="https://github.com/mahendra-shah/oneCursor">View the source</a>
+    </div>
+    <div class="meta">Apple silicon · macOS 13 or later · 1.1 MB</div>
+
+    <div class="demo">
+      <div class="picker" id="picker" role="group" aria-label="Device beside the Mac">
+        <button aria-pressed="true" data-kind="laptop">Laptop<span class="soon">Next version</span></button>
+        <button aria-pressed="false" data-kind="ipad">iPad</button>
+        <button aria-pressed="false" data-kind="iphone">iPhone</button>
+        <button aria-pressed="false" data-kind="android">Android</button>
+      </div>
+      <div class="box" id="box" aria-label="Interactive demo: move your mouse past the right edge of the Mac's screen onto the other device, then type.">
+        <div class="bar"><span><i></i>Bluetooth on</span><span class="dev-l">Beside the Mac <b id="devname">Work laptop</b></span><span class="sp"></span><span id="readout">Pointer <b>This Mac</b></span></div>
+        <div class="stage" id="stage">
+          <div class="desk"></div>
+          <div class="lap" id="mac">
+            <div class="lid"><div class="scr" id="macScr">
+              <div class="mbar"><i style="width:8px"></i><i style="width:22px"></i><i style="width:18px"></i><i style="width:20px"></i></div>
+              <div class="win" style="left:6%;top:16%;width:54%;height:66%"><div class="tl"><i></i><i></i><i></i></div><div class="ln" style="width:62%"></div><div class="ln a" style="width:44%"></div><div class="ln" style="width:80%"></div><div class="ln" style="width:56%"></div><div class="ln a" style="width:70%"></div><div class="ln" style="width:38%"></div></div>
+              <div class="win" style="left:50%;top:34%;width:44%;height:56%"><div class="tl"><i></i><i></i><i></i></div><div class="ln" style="width:58%"></div><div class="ln" style="width:78%"></div><div class="ln" style="width:48%"></div></div>
+            </div></div>
+            <div class="deck"></div>
+            <span class="tag">This Mac</span>
+          </div>
+          <svg class="fan" id="fan" preserveAspectRatio="none" aria-hidden="true"><polygon id="fanp" fill="#ffb000"/></svg>
+          <div class="seam" id="seam"></div>
+          <div class="dev lap laptop" id="dev"></div>
+          <svg class="ptr" id="ptr" viewBox="0 0 18 26" aria-hidden="true"><path d="M1.5 1.5v19.2l4.6-4.4 3.1 6.9 3.2-1.4-3.1-6.8h6.5z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          <div class="hint" id="hint">Move your mouse past the amber edge, then type</div>
+        </div>
+      </div>
+      <p class="fine">A simulation in your browser. The real thing moves your Mac's pointer and keyboard onto a paired device. iPad, iPhone and Android are tested; laptops aren't yet, and arrive tested in the next version.</p>
     </div>
 
-    <div class="demo" id="demo" aria-label="Interactive demo: move your mouse past the right edge of the Mac screen onto the phone, then type.">
-      <div class="bar"><span><i></i>Bluetooth on</span><span class="dev">Device <b>iPhone</b></span><span class="sp"></span><span id="readout">Pointer <b>This Mac</b></span></div>
-      <div class="stage" id="stage">
-        <div class="mac" id="mac">
-          <div class="mb"><span>●</span><span>FILE</span><span>EDIT</span><span>VIEW</span></div>
-          <div class="win" style="left:7%;top:14%;width:52%;height:58%"><div class="tl"><i></i><i></i><i></i></div><div class="ln" style="width:70%"></div><div class="ln" style="width:84%"></div><div class="ln" style="width:58%"></div><div class="ln" style="width:76%"></div><div class="ln" style="width:40%"></div></div>
-          <div class="win" style="left:48%;top:36%;width:44%;height:50%"><div class="tl"><i></i><i></i><i></i></div><div class="ln" style="width:60%"></div><div class="ln" style="width:80%"></div><div class="ln" style="width:50%"></div></div>
-          <span class="tag">THIS MAC</span>
-        </div>
-        <svg class="fan" id="fan" preserveAspectRatio="none"><polygon id="fanp" fill="#ffb000"/></svg>
-        <div class="seam" id="seam"></div>
-        <div class="phone" id="phone">
-          <span class="id">D1 · IPHONE</span>
-          <div class="scr"><div class="isl"></div>
-            <div class="app"><div class="t">Notes</div><div class="d">TODAY</div><div class="note"><span id="note"></span><span class="caret"></span></div></div>
-          </div>
-          <div class="tab"></div>
-        </div>
-        <svg class="ptr" id="ptr" viewBox="0 0 18 26"><path d="M1.5 1.5v19.2l4.6-4.4 3.1 6.9 3.2-1.4-3.1-6.8h6.5z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
-        <div class="hint" id="hint">Move your mouse past the amber edge, then type</div>
-      </div>
+    <div class="works" aria-label="Works with">
+      <div><svg viewBox="0 0 56 40" aria-hidden="true"><rect x="9" y="4" width="38" height="25" rx="2.5"/><path d="M3 33h50l-3 3H6z"/></svg>Laptops &amp; PCs<small>Not tested yet · next version</small></div>
+      <div><svg viewBox="0 0 56 40" aria-hidden="true"><rect x="10" y="4" width="36" height="31" rx="4"/><circle cx="28" cy="6.6" r=".6"/></svg>iPad<small>iPadOS 13+</small></div>
+      <div><svg viewBox="0 0 56 40" aria-hidden="true"><rect x="19" y="2" width="18" height="36" rx="4.5"/><rect x="25" y="5" width="6" height="2" rx="1"/></svg>iPhone<small>iOS 13+</small></div>
+      <div><svg viewBox="0 0 56 40" aria-hidden="true"><rect x="19" y="2" width="18" height="36" rx="3"/><circle cx="28" cy="6" r="1.2"/></svg>Android phones<small>Any recent phone</small></div>
+      <div><svg viewBox="0 0 56 40" aria-hidden="true"><rect x="5" y="7" width="46" height="28" rx="3"/><circle cx="28" cy="9.4" r=".6"/></svg>Android tablets<small>Any recent tablet</small></div>
     </div>
-    <p class="fine">A simulation in your browser. The real thing moves your actual Mac pointer and keyboard onto a paired device.</p>
+    <p class="works-note">Anything that accepts a Bluetooth keyboard and mouse. Your Mac becomes one, so the other device needs nothing installed.</p>
   </div>
 </header>
 
-<div class="wrap" style="padding:0">
-  <div class="nums">
-    <div><b>1.1 MB</b><span>Download</span></div>
-    <div><b>14 MB</b><span>Memory in the menu bar</span></div>
-    <div><b>0.0%</b><span>CPU while idle</span></div>
-    <div><b>25 ms</b><span>Pointer to radio, median</span></div>
-    <div><b>0</b><span>Network connections</span></div>
+<section id="uses">
+  <div class="wrap">
+    <div class="intro">
+      <h2>Built for the desk you actually have.</h2>
+      <p>Most desks have more than one screen on them. oneCursor lets the keyboard and trackpad you already use reach all of them.</p>
+    </div>
+    <div class="uses">
+      <div class="card big">
+        <div>
+          <div class="kicker">Two laptops, one set of hands <span class="soon">Coming in the next version</span></div>
+          <h3>Drive your work laptop from your Mac's keyboard.</h3>
+          <p>Company laptop on one side, your Mac in front of you. Answer Teams or Slack, approve a request, start a call, then push back. No second keyboard and mouse taking up the desk, and nothing for IT to approve on the work machine.</p>
+          <p style="margin-top:14px;font-size:15px;color:var(--text3)">Not tested on laptops yet. The pieces are in 0.2.0; we'll confirm it on Windows, ChromeOS and Linux laptops and update it in the next version.</p>
+        </div>
+        <div class="duo" aria-hidden="true">
+          <svg viewBox="0 0 400 215">
+            <defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#ffb000" stop-opacity=".0"/><stop offset="1" stop-color="#ffb000" stop-opacity=".16"/></linearGradient></defs>
+            <line x1="0" y1="190" x2="400" y2="190" stroke="#2c2c31"/>
+            <g><rect x="14" y="40" width="210" height="136" rx="8" fill="#1d1d20" stroke="#45454c"/><rect x="22" y="48" width="194" height="121" rx="3" fill="#141416"/>
+              <rect x="34" y="64" width="104" height="70" rx="4" fill="#1a1a1d" stroke="#2a2a30"/><rect x="42" y="78" width="60" height="4" rx="2" fill="#28282e"/><rect x="42" y="88" width="80" height="4" rx="2" fill="#3b3324"/><rect x="42" y="98" width="50" height="4" rx="2" fill="#28282e"/>
+              <path d="M4 176h230l-6 8H10z" fill="#2c2c31"/></g>
+            <polygon points="216,48 266,92 266,170 216,169" fill="url(#g)"/>
+            <line x1="216" y1="48" x2="216" y2="169" stroke="#ffb000" stroke-width="2.4"/>
+            <g><rect x="266" y="86" width="124" height="88" rx="6" fill="#202024" stroke="#4a4a52"/><rect x="272" y="92" width="112" height="76" rx="2" fill="#141416"/>
+              <rect x="280" y="102" width="96" height="10" rx="2" fill="#1e1e22"/><rect x="280" y="118" width="64" height="4" rx="2" fill="#28282e"/><rect x="280" y="128" width="84" height="4" rx="2" fill="#28282e"/><rect x="280" y="146" width="96" height="14" rx="7" fill="none" stroke="#303036"/>
+              <path d="M258 174h140l-4 6H262z" fill="#2c2c31"/></g>
+            <text x="119" y="205" fill="#8a8a8a" font-size="11" text-anchor="middle" font-family="-apple-system,sans-serif">Your Mac</text>
+            <text x="328" y="205" fill="#8a8a8a" font-size="11" text-anchor="middle" font-family="-apple-system,sans-serif">Work laptop</text>
+          </svg>
+        </div>
+      </div>
+      <div class="card">
+        <svg class="ico" viewBox="0 0 40 34" aria-hidden="true"><rect x="12" y="2" width="16" height="30" rx="4"/><path d="M17 26h6"/><path d="M2 12l4 4-4 4M38 12l-4 4 4 4"/></svg>
+        <h3>Test on the real device</h3>
+        <p>Type into forms and tap through flows on an actual iPhone or Android while your code stays on screen. No more thumb-typing test data.</p>
+      </div>
+      <div class="card">
+        <svg class="ico" viewBox="0 0 40 34" aria-hidden="true"><rect x="12" y="2" width="16" height="30" rx="4"/><rect x="16" y="8" width="3.5" height="3.5" rx="1"/><rect x="21" y="8" width="3.5" height="3.5" rx="1"/><rect x="16" y="13.5" width="3.5" height="3.5" rx="1"/><rect x="21" y="13.5" width="3.5" height="3.5" rx="1"/></svg>
+        <h3>Apps that only live on your phone</h3>
+        <p>Banking, delivery, ride and authenticator apps never came to the Mac. Click through them as if they were one more window.</p>
+      </div>
+      <div class="card">
+        <svg class="ico" viewBox="0 0 40 34" aria-hidden="true"><path d="M5 6h24a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H15l-6 5v-5H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3z"/><path d="M9 13h16M9 18h10"/></svg>
+        <h3>Messages at typing speed</h3>
+        <p>Reply to WhatsApp, Signal or SMS with your full keyboard and shortcuts, then push back to your Mac mid-thought.</p>
+      </div>
+    </div>
   </div>
-</div>
-
-<div class="wrap">
-  <div class="works">
-    <span class="label">Works with</span>
-    <span>iPhone</span><span>iPad</span><span>Android phones</span><span>Android tablets</span>
-    <span class="dim">Bluetooth LE for Apple · classic Bluetooth for Android · nothing to install on the device</span>
-  </div>
-</div>
+</section>
 
 <section id="how">
   <div class="wrap">
-    <div class="label">01 &nbsp;How it works</div>
-    <h2>Pair once. After that, the edge of your screen is the switch.</h2>
+    <div class="intro">
+      <h2>Pair once. Then the edge of your screen is the switch.</h2>
+    </div>
     <div class="steps">
-      <div class="step"><div class="n">STEP 1</div><h3>Pair from the phone</h3><p>Open Bluetooth on the phone and tap your Mac's name. oneCursor shows up as a keyboard and mouse, which every phone already understands.</p></div>
-      <div class="step"><div class="n">STEP 2</div><h3>Put it where it sits</h3><p>Drag the phone to the edge of your screen it's really beside. Share an edge with a tablet, or put an iPad beside the iPhone.</p></div>
-      <div class="step"><div class="n">STEP 3</div><h3>Push past the edge</h3><p>The pointer crosses, and your keyboard goes with it. Push back to return, or press <kbd>Left ⌃</kbd> three times from anywhere.</p></div>
+      <div class="step"><span class="n">1</span><h3>Pair from the other device</h3><p>Open its Bluetooth settings and pick your Mac's name. It shows up as a keyboard and mouse, which every laptop, tablet and phone already understands.</p></div>
+      <div class="step"><span class="n">2</span><h3>Drag it to where it sits</h3><p>It appears in oneCursor's window. Drag it to the edge of your screen it's really beside. Two devices can share an edge, or chain one beside an iPad.</p></div>
+      <div class="step"><span class="n">3</span><h3>Push past the edge</h3><p>The pointer crosses and your keyboard goes with it. Push back to return, or press <kbd>Left ⌃</kbd> three times from anywhere.</p></div>
     </div>
   </div>
 </section>
 
 <section id="app">
   <div class="wrap">
-    <div class="label">02 &nbsp;The app</div>
-    <h2>Lives in the menu bar. Opens into a proper window.</h2>
-    <p class="sub">Your displays and devices drawn to scale, in real macOS points. Drag a device to an edge and the amber line shows exactly where the pointer will cross.</p>
-    <div class="tabs" role="tablist" id="tabs">
+    <div class="intro">
+      <h2>Your whole desk, drawn to scale.</h2>
+      <p>oneCursor lives in the menu bar and opens into a proper window. Every display and device sits where it really is, in real macOS points, with a coloured line where the pointer crosses.</p>
+    </div>
+    <div class="tabs" role="tablist" id="tabs" aria-label="App screens">
       <button role="tab" aria-selected="true">Overview</button>
-      <button role="tab" aria-selected="false">Arrange</button>
+      <button role="tab" aria-selected="false">Inspector</button>
       <button role="tab" aria-selected="false">Dragging</button>
       <button role="tab" aria-selected="false">Devices</button>
       <button role="tab" aria-selected="false">Feedback</button>
       <button role="tab" aria-selected="false">Shortcuts</button>
       <button role="tab" aria-selected="false">General</button>
     </div>
-    <div class="shot"><img id="shot" src="img/overview.png" width="2360" height="1520" alt="The oneCursor window, Arrange page: the Mac's display with an iPhone on its right edge and the inspector open."></div>
-    <p class="caption" id="caption"></p>
+    <div class="shot" role="tabpanel"><img id="shot" src="img/overview.png" width="2400" height="1431" alt=""></div>
+    <p class="caption" id="caption" aria-live="polite"></p>
   </div>
 </section>
 
-<section id="uses">
+<section id="details">
   <div class="wrap">
-    <div class="label">03 &nbsp;Made for real work</div>
-    <h2>Your phone, without picking it up.</h2>
-    <p class="sub">Everything you do on the phone with your thumbs, you can now do with the keyboard and trackpad already under your hands.</p>
-    <div class="grid uses">
-      <div class="feat"><span class="label">Messages</span><h3>Reply properly</h3><p>Answer WhatsApp, Signal or SMS threads at full typing speed, with real shortcuts, then push back to your Mac mid-sentence.</p></div>
-      <div class="feat"><span class="label">Phone-only apps</span><h3>Work in apps that never came to the Mac</h3><p>Banking, delivery, ride and authenticator apps: click through them as if they were another window.</p></div>
-      <div class="feat"><span class="label">Development</span><h3>Test on the real device</h3><p>Fill forms, type into fields and tap through flows on an actual iPhone or Android while your code stays on screen.</p></div>
-      <div class="feat"><span class="label">Focus</span><h3>One set of hands, one desk</h3><p>No reaching, no unlocking, no switching keyboards. The phone becomes the next screen over.</p></div>
+    <div class="intro">
+      <h2>The details that make it feel like one machine.</h2>
     </div>
-  </div>
-</section>
-
-<section id="features">
-  <div class="wrap">
-    <div class="label">04 &nbsp;Features</div>
-    <h2>The details that make it feel like one machine.</h2>
     <div class="grid">
-      <div class="feat"><span class="label">Devices</span><h3>iPhone, iPad and Android</h3><p>On iPhone and iPad the pointer lands exactly where you crossed, at the same height. Android connects as a classic Bluetooth keyboard and mouse, which every Android supports. Pair as many as you like.</p></div>
-      <div class="feat"><span class="label">Keyboard</span><h3>Your real keyboard, all of it</h3><p>Shortcuts, arrows, media keys and caps lock. <kbd>⌃⌥1</kbd>–<kbd>9</kbd> jumps straight to a device and <kbd>⌃⌥W</kbd> toggles the last one, no edge needed.</p></div>
-      <div class="feat"><span class="label">Safety</span><h3>Never a stuck key</h3><p>Every key and button held on a device is released the moment control comes back, and on sleep, disconnect, Bluetooth reset and quit. Checked against 4,000 random input sequences.</p></div>
-      <div class="feat"><span class="label">Layout</span><h3>Share an edge, or chain devices</h3><p>A phone on the top half of an edge and a tablet on the bottom half. Or Mac → iPhone → iPad in one push, without stopping on the Mac.</p></div>
-      <div class="feat"><span class="label">Feedback</span><h3>You can feel the edge</h3><p>A faint glow as the pointer nears a device, an animation as it crosses, and an optional sound and trackpad tick. Five styles, five colours, or none.</p></div>
-      <div class="feat"><span class="label">Privacy</span><h3>Nothing leaves your Mac</h3><p>No account, no analytics, no network code at all. The only connection is the Bluetooth link to devices you paired yourself.</p></div>
+      <div class="card"><h3>Lands where you crossed</h3><p>On iPad and iPhone the pointer arrives at the same height it left your Mac. Laptops and Android get a fast, smooth relative pointer.</p></div>
+      <div class="card"><h3>Your whole keyboard</h3><p>Shortcuts, arrows, media keys and caps lock. <kbd>⌃⌥1</kbd>–<kbd>9</kbd> jumps straight to a device and <kbd>⌃⌥W</kbd> flips to the last one, no edge needed.</p></div>
+      <div class="card"><h3>Never a stuck key</h3><p>Every key and button held on a device is released the moment control comes back, and on sleep, disconnect and quit. Checked against 4,000 random input sequences.</p></div>
+      <div class="card"><h3>Share an edge, or chain</h3><p>A laptop on the left, an iPad on the top half of the right edge and a phone below it. Or Mac → iPad → tablet in one push.</p></div>
+      <div class="card"><h3>You can feel the edge</h3><p>A faint glow as the pointer nears a device, an animation as it crosses, and an optional sound and trackpad tick. Five styles, or none.</p></div>
+      <div class="card"><h3>Nothing leaves your Mac</h3><p>No account, no analytics, no network code at all. The only connection is Bluetooth to devices you paired yourself.</p></div>
     </div>
   </div>
 </section>
 
 <section id="footprint">
   <div class="wrap">
-    <div class="label">05 &nbsp;Footprint</div>
-    <h2>Small enough to forget it's running.</h2>
-    <p class="sub">Native Rust, no bundled runtime. It sleeps until there's input to send. Measured on a MacBook Pro, not estimated.</p>
+    <div class="intro">
+      <h2>Small enough to forget it's running.</h2>
+      <p>Native Rust, no bundled runtime. It sleeps until there's input to send. Measured on a MacBook Pro, not estimated.</p>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>1.1 MB</b><span>Download</span></div>
+      <div class="stat"><b>14 MB</b><span>Memory in the menu bar</span></div>
+      <div class="stat"><b>0.0%</b><span>CPU while idle</span></div>
+      <div class="stat"><b>25 ms</b><span>Pointer to radio, median</span></div>
+      <div class="stat"><b>None</b><span>Network connections</span></div>
+    </div>
     <table>
       <thead><tr><th>Measure</th><th>Result</th><th>How</th></tr></thead>
       <tbody>
         <tr><td>App size</td><td>1.7 MB</td><td>The whole app; 1.1 MB download</td></tr>
-        <tr><td>Memory, menu bar</td><td>14 MB</td><td>macOS <code>footprint</code> at launch</td></tr>
         <tr><td>Memory, window open</td><td>~46 MB</td><td>Default size; given back when you close it</td></tr>
-        <tr><td>CPU while idle</td><td>~0%</td><td>Nothing polls; it waits on the run loop</td></tr>
         <tr><td>CPU while on a device</td><td>1.4–2.0%</td><td>Of one core, per session</td></tr>
         <tr><td>Pointer latency</td><td>25 ms median · 58 ms p95</td><td>Input to report handed to Bluetooth</td></tr>
         <tr><td>Keys and clicks</td><td>~0 ms</td><td>Sent the moment they happen</td></tr>
-        <tr><td>Network</td><td>None</td><td>No networking code in the app</td></tr>
       </tbody>
     </table>
   </div>
@@ -345,42 +454,43 @@ nav .links+.btn{margin-left:0}
 
 <section id="faq">
   <div class="wrap">
-    <div class="label">06 &nbsp;Questions</div>
-    <h2>Good to know.</h2>
+    <div class="intro"><h2>Questions.</h2></div>
     <div class="faq">
-      <details><summary>Do I need to install anything on the phone?</summary><p>No. oneCursor makes your Mac look like a Bluetooth keyboard and mouse, which iOS, iPadOS and Android support out of the box. You pair it once from the phone's Bluetooth settings.</p></details>
-      <details><summary>I'm on my iPhone but can't see a pointer.</summary><p>iPhone only shows a pointer for a connected mouse when AssistiveTouch is on: Settings › Accessibility › Touch › AssistiveTouch. iPad shows it without that.</p></details>
+      <details><summary>Do I need to install anything on the other device?</summary><p>No. oneCursor makes your Mac look like a Bluetooth keyboard and mouse, which Windows, ChromeOS, Linux, iOS, iPadOS and Android all support out of the box. You pair it once from the device's Bluetooth settings.</p></details>
+      <details><summary>Can it control my work laptop?</summary><p>If the laptop accepts a Bluetooth keyboard and mouse, yes: pair it from Settings › Bluetooth &amp; devices on Windows, or the Bluetooth menu on ChromeOS and Linux, and it appears in oneCursor ready to arrange. Nothing runs on the laptop, so there's nothing for IT to install. <strong>It isn't tested on a laptop yet</strong>: 0.2.0 includes the pieces, and tested laptop support comes in the next version. If you try it before then, please report how it went.</p></details>
+      <details><summary>Does it work with Android?</summary><p>Yes. Pair from the phone's Bluetooth settings and oneCursor shows up as a keyboard and mouse. Android phones talk to a Mac over classic Bluetooth, so oneCursor offers a classic keyboard and mouse for them and reconnects from the Mac when the phone comes back in range.</p></details>
+      <details><summary>I'm on my iPhone but can't see a pointer.</summary><p>iPhone shows a pointer for a connected mouse only when AssistiveTouch is on: Settings › Accessibility › Touch › AssistiveTouch. iPad shows it without that.</p></details>
       <details><summary>Why does macOS block the first launch?</summary><p>This build isn't notarized by Apple yet. Open System Settings › Privacy &amp; Security, scroll down and click Open Anyway next to the oneCursor message. You only do it once. The source is public if you'd rather build it yourself.</p></details>
       <details><summary>What permissions does it ask for, and why?</summary><p>Bluetooth, to appear as a keyboard and mouse. Accessibility, to move the pointer and hold it at the edge. Input Monitoring, to forward your keys and clicks to the device. Nothing is recorded or sent anywhere else.</p></details>
-      <details><summary>Does it work with Android TV?</summary><p>Not from a Mac. Android TV's pairing screen only lists devices that announce themselves as keyboards at the Bluetooth hardware level, which macOS doesn't allow apps to do. A Linux version will handle it.</p></details>
-      <details><summary>Does it work with Android?</summary><p>Yes. Pair from the phone's Bluetooth settings; oneCursor shows up as a keyboard and mouse. Many Android phones talk to a Mac over classic Bluetooth, so oneCursor offers a classic keyboard/mouse for them and reconnects from the Mac when the phone comes back in range.</p></details>
-      <details><summary>Windows or Linux?</summary><p>Planned. The core that decides when to cross and keeps keys from sticking doesn't depend on macOS, so other hosts reuse it.</p></details>
-      <details><summary>Is it free?</summary><p>Yes. MIT licensed, source on GitHub.</p></details>
+      <details><summary>Does it work with Android TV?</summary><p>Not from a Mac. Android TV's pairing screen lists only devices that announce themselves as keyboards at the Bluetooth hardware level, which macOS doesn't let apps do.</p></details>
+      <details><summary>Is there a Windows or Linux version?</summary><p>Planned. The core that decides when to cross and keeps keys from sticking doesn't depend on macOS, so other hosts reuse it.</p></details>
+      <details><summary>Is it free?</summary><p>Yes. MIT licensed, with the source on GitHub.</p></details>
     </div>
   </div>
 </section>
 
-<section id="download">
-  <div class="wrap download">
-    <div>
-      <div class="label">07 &nbsp;Download</div>
-      <h2>Try it with the phone on your desk.</h2>
-      <p class="sub">Version 0.1.0 for Macs with Apple silicon, macOS 13 or later. Android support is in the source today and in the next release. iPhone and iPad on iOS 13+, or any recent Android phone or tablet.</p>
+<section id="download" class="download">
+  <div class="wrap">
+    <div class="dl">
+      <img src="img/icon.png" alt="">
+      <h2>Try it with what's on your desk.</h2>
+      <p class="intro" style="color:var(--text2);font-size:18px;margin:18px auto 0;max-width:52ch">Version 0.2.0 for Macs with Apple silicon, macOS 13 or later. Works with iPhone, iPad and Android phones and tablets. Laptops aren't tested yet; that comes in the next version.</p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/mahendra-shah/oneCursor/releases/latest/download/oneCursor-0.1.0-macOS-arm64.dmg">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8.5M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>Download oneCursor 0.1.0</a>
+        <a class="btn primary" href="https://github.com/mahendra-shah/oneCursor/releases/latest/download/oneCursor-0.2.0-macOS-arm64.dmg">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8.5M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg>Download oneCursor 0.2.0</a>
         <a class="btn" href="https://github.com/mahendra-shah/oneCursor/releases">All releases</a>
       </div>
-      <div class="sum">SHA-256 024255aecc582f57011e8707489ca4646cd7099db338f1953c742c8f7c50d4cc</div>
+      <div class="sum">SHA-256 430318a4de946bd13c9c7bacc1e60156903ff80d93e1acea95bf9a792be9f6b5</div>
+      <ol>
+        <li>Open the DMG and drag oneCursor onto Applications.</li>
+        <li>Open it. If macOS blocks it, go to System Settings › Privacy &amp; Security and click Open Anyway.</li>
+        <li>Allow Bluetooth, then turn on oneCursor under Accessibility and Input Monitoring.</li>
+        <li>On the other device, open Bluetooth and pick your Mac's name. Then push past the edge.</li>
+      </ol>
     </div>
-    <ol>
-      <li>Open the DMG and drag oneCursor onto Applications.</li>
-      <li>Open it. If macOS blocks it, go to System Settings › Privacy &amp; Security and click Open Anyway.</li>
-      <li>Allow Bluetooth, then turn on oneCursor under Accessibility and Input Monitoring.</li>
-      <li>On the phone, open Bluetooth and tap your Mac's name. Then push the pointer past the edge.</li>
-    </ol>
   </div>
 </section>
+</main>
 
 <footer>
   <div class="wrap">
@@ -398,13 +508,13 @@ nav .links+.btn{margin-left:0}
 // ───── Screenshot tabs ─────
 (() => {
   const shots = [
-    ["overview.png", "Every device you've paired, drawn where it sits around your Mac: two iPhones and an Android phone here, each with its own edge.", "The Arrange page showing an iPhone and an Android phone on the left edge and another iPhone on the right."],
-    ["arrange.png", "Arrange: your displays and every device, to scale. The coloured line on the edge is where the pointer crosses; the inspector holds the selected device's settings.", "The Arrange page with an iPhone on the right edge of the Mac's display."],
-    ["drag.png", "Drag a device and it snaps to the nearest edge. The dashed outline shows where it will land; drop it on an edge that's taken and the two share it.", "Dragging the iPhone to the bottom edge, with an amber outline where it will land."],
-    ["devices.png", "Devices: what's paired, whether it's connected, and its shortcut. Pairing takes three steps on the phone itself.", "The Devices page listing a connected iPhone and three pairing steps."],
-    ["feedback.png", "Feedback: pick how a crossing looks, in which colour and how big, plus sound and a trackpad tick.", "The Feedback page with five crossing animation cards."],
-    ["shortcuts.png", "Shortcuts: jump to any device without an edge, and a failsafe that always brings the pointer home.", "The Shortcuts page with key combinations."],
-    ["general.png", "General: live resource use, the permissions macOS has granted, and how it starts.", "The General page with resource use, permissions and startup settings."],
+    ["overview.png", "A real desk: a work laptop on the left, an iPad and an iPhone sharing the right edge, an Android tablet chained beside the iPad and an Android phone below.", "The Arrange page: the Mac's display with a laptop on the left, iPad and iPhone on the right, an Android tablet beside the iPad and an Android phone below."],
+    ["arrange.png", "Select a device to set its edge, how much of the edge it covers, its type and pointer speed. “Control now” jumps straight to it.", "The Arrange page with the work laptop selected and its settings in the inspector."],
+    ["drag.png", "Drag a device and it snaps to the nearest edge. The outline shows where it will land; drop it where another device sits and the two share that edge.", "Dragging the work laptop to the bottom edge, with an outline where it will land."],
+    ["devices.png", "Everything paired, whether it's connected, and its shortcut. Pairing takes three steps on the device itself.", "The Devices page listing five connected devices and three pairing steps."],
+    ["feedback.png", "Pick how a crossing looks, in which colour and how big, plus an optional sound and trackpad tick.", "The Feedback page with five crossing animation styles."],
+    ["shortcuts.png", "Jump to any device without an edge, and a failsafe that always brings the pointer home.", "The Shortcuts page with key combinations."],
+    ["general.png", "Live resource use, the permissions macOS has granted, and how oneCursor starts.", "The General page with resource use, permissions and startup settings."],
   ];
   const img = document.getElementById("shot"), cap = document.getElementById("caption");
   const tabs = [...document.querySelectorAll("#tabs button")];
@@ -415,7 +525,7 @@ nav .links+.btn{margin-left:0}
     img.src = "img/" + shots[i][0]; img.alt = shots[i][2]; cap.textContent = shots[i][1];
     if (focus) tabs[i].focus();
   }
-  tabs.forEach((t, i) => { t.addEventListener("click", () => show(i)); t.addEventListener("pointerenter", warm); });
+  tabs.forEach((t, i) => { t.addEventListener("click", () => show(i)); t.addEventListener("pointerenter", warm); t.addEventListener("focus", warm); });
   document.getElementById("tabs").addEventListener("keydown", e => {
     const i = tabs.findIndex(t => t.getAttribute("aria-selected") === "true");
     if (e.key === "ArrowRight") show((i + 1) % tabs.length, true);
@@ -426,32 +536,54 @@ nav .links+.btn{margin-left:0}
 
 // ───── The demo: push past the edge ─────
 (() => {
-  const demo = document.getElementById("demo"), stage = document.getElementById("stage");
-  const mac = document.getElementById("mac"), phone = document.getElementById("phone"), seam = document.getElementById("seam");
-  const ptr = document.getElementById("ptr"), note = document.getElementById("note"), hint = document.getElementById("hint");
-  const readout = document.getElementById("readout"), fanp = document.getElementById("fanp"), fan = document.getElementById("fan");
+  const KINDS = {
+    laptop: {
+      name: "Work laptop", cls: "dev lap laptop", touch: false,
+      msg: "Sent from my Mac's keyboard, on the work laptop.",
+      html: `<div class="lid"><div class="scr" data-scr><div class="app"><div class="h">New message</div><div class="row">To: design-team</div><div class="row">Subject: Today's build</div><div class="field"><span data-note></span><span class="caret"></span></div></div></div></div><div class="deck"></div>`,
+    },
+    ipad: {
+      name: "iPad", cls: "dev tab", touch: true,
+      msg: "Notes typed on the Mac keyboard.",
+      html: `<div class="lid"><div class="scr" data-scr><div class="app"><div class="h">Notes</div><div class="s">Today</div><div class="field"><span data-note></span><span class="caret"></span></div></div></div></div>`,
+    },
+    iphone: {
+      name: "iPhone", cls: "dev phone", touch: true,
+      msg: "Yes, joining at 4!",
+      html: `<div class="lid"><div class="scr" data-scr><div class="isl"></div><div class="app" style="padding-top:28%"><div class="h">Priya</div><div class="bubble">Are you joining at 4?</div><div class="input"><span data-note></span><span class="caret"></span></div></div></div></div>`,
+    },
+    android: {
+      name: "Android phone", cls: "dev phone android", touch: false,
+      msg: "On my way, typed from the Mac.",
+      html: `<div class="lid"><div class="scr" data-scr><div class="hole"></div><div class="app" style="padding-top:26%"><div class="h">Arjun</div><div class="bubble">Can you send the address?</div><div class="input"><span data-note></span><span class="caret"></span></div></div></div></div>`,
+    },
+  };
+  const box = document.getElementById("box"), stage = document.getElementById("stage");
+  const macScr = document.getElementById("macScr"), dev = document.getElementById("dev"), seam = document.getElementById("seam");
+  const ptr = document.getElementById("ptr"), hint = document.getElementById("hint"), readout = document.getElementById("readout");
+  const fan = document.getElementById("fan"), fanp = document.getElementById("fanp"), devname = document.getElementById("devname");
+  const macTag = document.querySelector("#mac .tag");
   const ARROW = ptr.innerHTML;
   const reduce = matchMedia("(prefers-reduced-motion:reduce)").matches;
   const live = matchMedia("(hover:hover) and (pointer:fine)").matches;
-  let on = "mac", pos = {x: 0, y: 0}, typed = "", ctrl = [];
+  let kind = "laptop", K = KINDS[kind], on = "mac", pos = {x: 0, y: 0}, typed = "", ctrl = [], note, devScr, devTag, g;
 
+  function build(){
+    dev.className = K.cls; dev.innerHTML = K.html + `<span class="tag">${K.name}</span>`;
+    note = dev.querySelector("[data-note]"); devScr = dev.querySelector("[data-scr]"); devTag = dev.querySelector(".tag");
+    devname.textContent = K.name; typed = ""; render();
+  }
   function geom(){
-    const s = stage.getBoundingClientRect(), m = mac.getBoundingClientRect();
-    const gap = Math.max(26, s.width * 0.05);
-    phone.style.left = (m.right - s.left + gap) + "px";
-    seam.style.left = (m.right - s.left - 1) + "px";
-    const p = phone.getBoundingClientRect();
+    const s = stage.getBoundingClientRect(), m = macScr.getBoundingClientRect(), p = devScr.getBoundingClientRect();
+    seam.style.left = (m.right - s.left - 1) + "px"; seam.style.top = (m.top - s.top) + "px"; seam.style.height = m.height + "px";
     fan.setAttribute("viewBox", `0 0 ${s.width} ${s.height}`);
-    fan.style.cssText = `left:0;top:0;width:${s.width}px;height:${s.height}px`;
+    fan.style.width = s.width + "px"; fan.style.height = s.height + "px";
     fanp.setAttribute("points", `${m.right - s.left},${m.top - s.top} ${p.left - s.left},${p.top - s.top} ${p.left - s.left},${p.bottom - s.top} ${m.right - s.left},${m.bottom - s.top}`);
     return {s, m, p};
   }
-  let g = geom();
-  addEventListener("resize", () => { g = geom(); });
-
   function place(x, y){
     pos = {x, y};
-    ptr.style.transform = on === "phone" ? `translate(${x - 11}px,${y - 11}px)` : `translate(${x - 2}px,${y - 2}px)`;
+    ptr.style.transform = on === "dev" && K.touch ? `translate(${x - 11}px,${y - 11}px)` : `translate(${x - 2}px,${y - 2}px)`;
   }
   function ring(x, y){
     if (reduce) return;
@@ -459,55 +591,71 @@ nav .links+.btn{margin-left:0}
     r.style.left = x + "px"; r.style.top = y + "px"; stage.appendChild(r);
     setTimeout(() => r.remove(), 750);
   }
-  function setSide(side, y){
+  function setSide(side, y, quiet){
     if (on === side) return;
     on = side;
-    seam.classList.remove("flash"); void seam.offsetWidth; seam.classList.add("flash");
-    phone.classList.toggle("on", side === "phone");
-    ptr.classList.toggle("ios", side === "phone");
-    ptr.innerHTML = side === "phone" ? "" : ARROW;
-    ring(side === "phone" ? g.p.left - g.s.left + 8 : g.m.right - g.s.left, y);
-    readout.innerHTML = side === "phone" ? 'Pointer <b class="amb">iPhone</b><span class="kg"> · keys go here</span>' : "Pointer <b>This Mac</b>";
+    if (!quiet) { seam.classList.remove("flash"); void seam.offsetWidth; seam.classList.add("flash"); }
+    dev.classList.toggle("on", side === "dev");
+    devTag.classList.toggle("on", side === "dev"); macTag.classList.toggle("on", side === "mac");
+    const touch = side === "dev" && K.touch;
+    ptr.classList.toggle("touch", touch);
+    ptr.innerHTML = touch ? "" : ARROW;
+    if (!quiet) ring(side === "dev" ? g.p.left - g.s.left + 8 : g.m.right - g.s.left, y);
+    readout.innerHTML = side === "dev" ? `Pointer <b class="amb">${K.name}</b><span class="kg"> · keys go here</span>` : "Pointer <b>This Mac</b>";
     if (live) {
-      hint.innerHTML = side === "phone" ? "Now type. Push back left, or press <kbd>⌃</kbd> three times" : "Move your mouse past the amber edge, then type";
-      hint.style.opacity = side === "phone" && typed ? 0 : 1;
+      hint.innerHTML = side === "dev" ? "Now type. Push back left, or press <kbd>⌃</kbd> three times" : "Move your mouse past the amber edge, then type";
+      hint.style.opacity = side === "dev" && typed ? 0 : 1;
     }
   }
-  // Same height on the other side of the edge, the way iPhone's absolute pointer lands.
+  // Same relative height on the other side of the edge.
   function across(y, from, to){
     const f = (y - (from.top - g.s.top)) / from.height;
-    return (to.top - g.s.top) + Math.min(.97, Math.max(.03, f)) * to.height;
+    return (to.top - g.s.top) + Math.min(.96, Math.max(.04, f)) * to.height;
   }
   function move(cx, cy){
     const x = cx - g.s.left, y = cy - g.s.top;
     const m = {l: g.m.left - g.s.left, r: g.m.right - g.s.left, t: g.m.top - g.s.top, b: g.m.bottom - g.s.top};
     const p = {l: g.p.left - g.s.left, r: g.p.right - g.s.left, t: g.p.top - g.s.top, b: g.p.bottom - g.s.top};
     if (on === "mac") {
-      if (x > m.r + 6 && y > m.t && y < m.b) {          // pushed past the edge
+      if (x > m.r + 6 && y > m.t && y < m.b) {
         const py = across(y, g.m, g.p);
-        setSide("phone", py);
-        place(Math.min(p.r - 18, Math.max(p.l + 18, x)), py);
+        setSide("dev", py);
+        place(Math.min(p.r - 14, Math.max(p.l + 14, x)), py);
       } else {
         place(Math.min(m.r - 1, Math.max(m.l + 1, x)), Math.min(m.b - 2, Math.max(m.t + 1, y)));
       }
-    } else if (x < m.r - 6) {                             // pushed back over the Mac (the gap stays on the phone's side)
+    } else if (x < m.r - 6) {
       const my = across(y, g.p, g.m);
       setSide("mac", my);
       place(m.r - 3, my);
     } else {
-      place(Math.min(p.r - 18, Math.max(p.l + 18, x)), Math.min(p.b - 18, Math.max(p.t + 18, y)));
+      place(Math.min(p.r - 14, Math.max(p.l + 14, x)), Math.min(p.b - 14, Math.max(p.t + 14, y)));
     }
   }
-  function render(){ note.textContent = typed; }
-  function type(ch){ typed = (typed + ch).slice(-90); render(); }
+  function render(){ if (note) note.textContent = typed; }
+  function type(ch){ typed = (typed + ch).slice(-80); render(); }
+
+  function choose(k){
+    if (!KINDS[k] || k === kind && note) return;
+    kind = k; K = KINDS[k];
+    document.querySelectorAll("#picker button").forEach(b => b.setAttribute("aria-pressed", b.dataset.kind === k));
+    on = "dev"; setSide("mac", 0, true);
+    build(); g = geom();
+    place(g.m.left - g.s.left + g.m.width * .5, g.m.top - g.s.top + g.m.height * .55);
+  }
+  document.querySelectorAll("#picker button").forEach(b => b.addEventListener("click", () => choose(b.dataset.kind)));
+
+  build(); g = geom();
+  addEventListener("resize", () => { g = geom(); });
 
   if (live) {
-    demo.classList.add("live");
+    box.classList.add("live");
     stage.addEventListener("pointermove", e => move(e.clientX, e.clientY));
     stage.addEventListener("pointerenter", () => { g = geom(); ptr.style.opacity = 1; });
     stage.addEventListener("pointerleave", () => { ptr.style.opacity = on === "mac" ? 0 : 1; });
     addEventListener("keydown", e => {
-      if (on !== "phone" || e.metaKey || e.altKey) return;
+      if (on !== "dev" || e.metaKey || e.altKey) return;
+      if (e.target.closest && e.target.closest("button,a,summary,input")) { if (e.key === " " || e.key === "Enter") return; }
       if (e.key === "Control") {
         const t = performance.now(); ctrl = ctrl.filter(v => t - v < 700); ctrl.push(t);
         if (ctrl.length >= 3) { ctrl = []; const my = across(pos.y, g.p, g.m); setSide("mac", my); place(g.m.right - g.s.left - 40, my); }
@@ -521,8 +669,7 @@ nav .links+.btn{margin-left:0}
     ptr.style.opacity = 0;
   } else {
     // Touch screens: play it out on a loop.
-    hint.textContent = "The pointer crosses the edge, then types on the phone";
-    const msg = "Typed on the Mac keyboard.";
+    hint.textContent = "The pointer crosses the edge, then types on the other device";
     const t0 = performance.now();
     function frame(t){
       g = geom();
@@ -531,14 +678,14 @@ nav .links+.btn{margin-left:0}
       if (k < 2.2) { const f = k / 2.2; setSide("mac", my + mh * .5); place(mx + mw * (.35 + .64 * f), my + mh * (.6 - .1 * f)); typed = ""; render(); }
       else if (k < 6.5) {
         const y = across(my + mh * .5, g.m, g.p);
-        setSide("phone", y);
+        setSide("dev", y);
         place(g.p.left - g.s.left + g.p.width * .5, y);
-        typed = msg.slice(0, Math.max(0, Math.floor((k - 2.6) * 9))); render();
+        typed = K.msg.slice(0, Math.max(0, Math.floor((k - 2.6) * 11))); render();
       } else { const f = (k - 6.5) / 2.5; setSide("mac", my + mh * .5); place(mx + mw * (1 - .5 * f), my + mh * .5); }
       requestAnimationFrame(frame);
     }
     ptr.style.opacity = 1;
-    if (reduce) { setSide("phone", across(g.m.top - g.s.top + g.m.height * .5, g.m, g.p)); typed = msg; render(); }
+    if (reduce) { setSide("dev", across(g.m.top - g.s.top + g.m.height * .5, g.m, g.p)); typed = K.msg; render(); }
     else requestAnimationFrame(frame);
   }
 })();

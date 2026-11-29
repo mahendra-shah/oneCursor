@@ -67,14 +67,14 @@ When the pointer crosses a screen edge you've assigned to a device, your Mac's k
 | | |
 |---|---|
 | **Host** | macOS 13 or later with Bluetooth LE |
-| **Devices** | iPhone / iPad (iOS / iPadOS 13+), Android phones and tablets |
+| **Devices** | iPhone / iPad (iOS / iPadOS 13+), Android phones and tablets · laptops and PCs: not tested yet, coming in the next version |
 | **Build** | Rust (stable, 2024 edition), Xcode Command Line Tools |
 
 ## Installation
 
 ### Download
 
-1. Get `oneCursor-0.1.0-macOS-arm64.dmg` from [Releases](https://github.com/mahendra-shah/oneCursor/releases) (Apple silicon Macs).
+1. Get `oneCursor-0.2.0-macOS-arm64.dmg` from [Releases](https://github.com/mahendra-shah/oneCursor/releases) (Apple silicon Macs).
 2. Open the DMG and drag **oneCursor** onto **Applications**.
 3. Open oneCursor. The build isn't notarized by Apple yet, so macOS blocks the first launch: open *System Settings › Privacy & Security*, scroll down and click **Open Anyway** next to the oneCursor message, then confirm.
 
@@ -136,7 +136,7 @@ target/release/onecursor --help               # all options
 - **macOS host only for now.** Windows and Linux backends are next.
 - **Android uses classic Bluetooth.** Many Android phones pair with a Mac over classic Bluetooth and ignore Bluetooth LE keyboards, so oneCursor also offers a classic keyboard/mouse; it connects to the phone from the Mac. Nothing to install on the phone.
 - **Not notarized; Apple silicon only.** The downloadable build is signed ad hoc, so macOS asks you to allow it once (see *Installation*). Intel Macs can build from source.
-- **Android TV can't pair with a Mac host.** Its pairing screen lists only devices whose Bluetooth class is keyboard/mouse, which macOS can't present. A Linux host or a small USB bridge dongle will cover it (see the [matrix](docs/compat-matrix.md)).
+- **Android TV can't pair with a Mac host.** Its pairing screen lists only devices whose Bluetooth class is keyboard/mouse, which macOS can't present. A Linux host will cover it (see the [matrix](docs/compat-matrix.md)).
 - **iPhone/iPad orientation** is a manual per-device setting. There is no rotation signal without an app on the device.
 - **Trackpad gestures** are blocked rather than translated while on an iPhone. iOS has no gesture HID; iPad trackpad passthrough is planned.
 
