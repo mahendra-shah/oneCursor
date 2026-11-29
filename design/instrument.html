@@ -1,0 +1,937 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oneCursor — Instrument</title>
+<style>
+/* ═════════════ Theme tokens ═════════════
+   Every visual decision lives in these variables; the five directions below only
+   change tokens plus a few signature details. Structure and behaviour are shared. */
+:root{
+  --fx:#22d3ee; --fx-rgb:34,211,238;            /* crossing-animation colour (a product setting) */
+}
+[data-theme="instrument"]{
+  --desk:#0a0a0a;
+  --font:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+  --font-head:var(--font); --font-mono:"SF Mono",ui-monospace,Menlo,monospace; --font-label:var(--font-mono);
+  --h1-size:17px; --h1-weight:600; --h1-transform:none; --h1-tracking:0;
+  --label-size:10px; --label-weight:500; --label-transform:uppercase; --label-tracking:.1em; --label-color:#6b6b6b;
+  --win:#151515; --win-border:#2a2a2a; --win-radius:10px; --win-shadow:0 30px 80px rgba(0,0,0,.7);
+  --side:#111111; --side-border:#242424; --side-text:#e6e6e6; --side-muted:#7a7a7a;
+  --nav-on-bg:#232323; --nav-on-text:#ffb000; --nav-on-icon:#ffb000;
+  --text:#e6e6e6; --muted:#8c8c8c; --faint:#5e5e5e; --line:#242424; --line-2:#333;
+  --panel:#1a1a1a; --panel-border:#262626; --group-radius:6px;
+  --ctl:#212121; --ctl-border:#343434; --ctl-text:#e6e6e6; --ctl-radius:5px; --ctl-shadow:none;
+  --hover:#222;
+  --primary:#ffb000; --primary-text:#131313; --sel:#ffb000; --ok:#57c785; --warn:#ffb000; --bad:#ff6a4d;
+  --stage:linear-gradient(#1b1b1b 1px,transparent 1px) 0 0/20px 20px,linear-gradient(90deg,#1b1b1b 1px,transparent 1px) 0 0/20px 20px,#111;
+  --disp-bezel:#141414; --disp-border:1px solid #3d3d3d; --disp-screen:#181818; --disp-text:#d6d6d6; --disp-sub:#6b6b6b; --disp-shadow:none; --disp-radius:4px; --disp-pad:0px;
+  --dev-body:#151515; --dev-border:1px solid #555; --dev-screen:#1b1b1b; --dev-text:#d6d6d6; --dev-sub:#6b6b6b; --dev-ink:#555; --dev-shadow:none; --dev-pad:0px;
+  --portal:#ffb000; --portal-w:2px; --portal-cap:0; --portal-glow:0 0 8px rgba(255,176,0,.55); --beam-a:.12; --beam-style:solid;
+  --c1:#ffb000; --c2:#4fc3b4; --c3:#e8e8e8; --c4:#ff7a59;
+  --cand:rgba(255,176,0,.3); --glyph:#ffb000;
+  --switch-off:#2c2c2c; --switch-on:#ffb000; --knob:#e6e6e6; --knob-radius:3px;
+  --kbd-bg:#1f1f1f; --kbd-border:#3a3a3a; --kbd-text:#e6e6e6;
+  --tray:#131313; --chip:#1b1b1b; --chip-border:#2e2e2e;
+  --meter:#171717; --meter-border:#262626;
+}
+/* ═════════════ Structure (shared) ═════════════ */
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13px/1.45 var(--font);color:var(--text);background:var(--desk);-webkit-font-smoothing:antialiased;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;transition:background .3s}
+button,input,select{font:inherit;color:inherit}
+.mono{font-family:var(--font-mono)}
+.window{width:min(1320px,calc(100vw - 48px));height:min(800px,calc(100vh - 48px));display:grid;grid-template-columns:220px 1fr;
+  background:var(--win);border-radius:var(--win-radius);overflow:hidden;box-shadow:var(--win-shadow);border:1px solid var(--win-border);transition:background .3s}
+/* Sidebar */
+.side{background:var(--side);border-right:1px solid var(--side-border);display:flex;flex-direction:column;padding:14px 10px 12px;color:var(--side-text)}
+.lights{display:flex;gap:8px;padding:2px 6px 18px}
+.lights i{width:12px;height:12px;border-radius:50%;display:block;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.25)}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.brand{display:flex;align-items:center;gap:10px;padding:0 8px 18px}
+.mark{width:26px;height:26px;flex:none;position:relative;border-radius:7px;border:1.5px solid currentColor;opacity:.9}
+.mark:before{content:"";position:absolute;left:55%;top:3px;bottom:3px;width:2.5px;border-radius:2px;background:var(--portal)}
+.mark:after{content:"";position:absolute;left:4px;top:50%;width:9px;height:2px;margin-top:-1px;background:currentColor;border-radius:1px}
+.brand b{font-size:14px;letter-spacing:-.01em;font-family:var(--font-head)}
+[data-theme="instrument"] .brand b{font-size:12.5px;letter-spacing:.04em}
+.brand small{display:block;color:var(--side-muted);font-size:11px;margin-top:-1px}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{all:unset;display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:calc(var(--ctl-radius) + 2px);color:var(--side-muted);cursor:default;font-weight:500}
+.nav button svg{width:16px;height:16px;flex:none}
+.nav button:hover{color:var(--side-text)}
+.nav button.on{background:var(--nav-on-bg);color:var(--nav-on-text)}
+.nav button.on svg{color:var(--nav-on-icon)}
+.side .grow{flex:1}
+.meter{margin:8px 2px 0;padding:10px 12px;border-radius:var(--group-radius);background:var(--meter);border:1px solid var(--meter-border)}
+.meter .row{display:flex;justify-content:space-between;color:var(--side-muted);font-size:11.5px}
+.meter .row b{color:var(--side-text);font-weight:600;font-variant-numeric:tabular-nums;font-family:var(--font-mono);font-size:11px}
+.meter .tag{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--side-text);margin-bottom:6px;font-weight:600}
+.meter .tag:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+/* Main */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.head{display:flex;align-items:center;gap:12px;padding:18px 22px 15px;border-bottom:1px solid var(--line)}
+.head h1{margin:0;font-family:var(--font-head);font-size:var(--h1-size);font-weight:var(--h1-weight);text-transform:var(--h1-transform);letter-spacing:var(--h1-tracking);line-height:1.15}
+.head p{margin:3px 0 0;color:var(--muted);font-size:12.5px}
+.head .sp{flex:1}
+.btn{all:unset;display:inline-flex;align-items:center;justify-content:center;gap:7px;height:28px;padding:0 12px;border-radius:var(--ctl-radius);
+  background:var(--ctl);border:1px solid var(--ctl-border);color:var(--ctl-text);box-shadow:var(--ctl-shadow);font-weight:550;font-size:12.5px;cursor:default;white-space:nowrap;transition:filter .15s,transform .1s}
+.btn:hover{filter:brightness(.97)}
+[data-theme="instrument"] .btn:hover{filter:brightness(1.25)}
+.btn:active{transform:translateY(1px)}
+.btn svg{width:14px;height:14px}
+.btn.primary{background:var(--primary);color:var(--primary-text);border-color:transparent}
+.btn.ghost{background:transparent;border-color:transparent;box-shadow:none;color:var(--muted)}
+.btn.ghost:hover{background:var(--hover);color:var(--text);filter:none}
+.btn.block{display:flex;width:100%}
+.pill{display:none;align-items:center;gap:8px;height:28px;padding:0 12px;border-radius:99px;background:var(--panel);border:1px solid var(--line-2);font-size:12px;font-weight:550}
+.pill.show{display:inline-flex}
+.pill i{width:8px;height:8px;border-radius:50%;background:var(--dc,var(--portal));animation:breathe 1.6s ease-in-out infinite}
+.pill kbd{font-size:10.5px;height:20px}
+@keyframes breathe{50%{opacity:.3}}
+.body{flex:1;min-height:0;display:grid;grid-template-columns:1fr 300px}
+.page{display:none;min-height:0}
+.page.on{display:contents}
+.scroll{overflow:auto;padding:22px;grid-column:1/-1}
+/* Stage */
+.canvas{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--line)}
+.stage{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--stage);touch-action:none;user-select:none;-webkit-user-select:none}
+.stage.placing{cursor:crosshair}
+.disp{position:absolute;border-radius:var(--disp-radius);background:var(--disp-bezel);border:var(--disp-border);box-shadow:var(--disp-shadow);
+  transition:left .35s cubic-bezier(.2,.8,.2,1),top .35s cubic-bezier(.2,.8,.2,1),width .35s,height .35s,opacity .3s}
+.disp .scr{position:absolute;inset:var(--disp-pad);border-radius:max(calc(var(--disp-radius) - var(--disp-pad)),1px);overflow:hidden;background:var(--disp-screen)}
+.disp .mb{position:absolute;left:0;right:0;top:0;height:6px;background:rgba(255,255,255,.22)}
+[data-theme="instrument"] .disp .mb{background:transparent;border-bottom:1px dashed var(--line-2)}
+.disp .notch{position:absolute;top:0;left:50%;width:12%;height:6px;transform:translateX(-50%);background:var(--disp-bezel);border-radius:0 0 4px 4px}
+[data-theme="instrument"] .disp .notch{border:1px solid #3d3d3d;border-top:none;top:-1px}
+.disp .lbl{position:absolute;inset:0;display:grid;place-content:center;text-align:center;pointer-events:none;color:var(--disp-text)}
+.disp .lbl b{font-size:12.5px;font-weight:600}
+.disp .lbl small{color:var(--disp-sub);font-size:10.5px}
+[data-theme="instrument"] .disp .lbl b{font-family:var(--font-mono);text-transform:uppercase;letter-spacing:.08em;font-size:10.5px;font-weight:500}
+[data-theme="instrument"] .disp .lbl small{font-family:var(--font-mono);font-size:9.5px}
+.disp.sel{outline:2px solid var(--sel);outline-offset:3px}
+.stage.dimmac .disp{opacity:.45}
+/* Blueprint signature: crop marks + dimension lines */
+.dim{display:none}
+[data-theme="instrument"] .disp .dim{display:block;position:absolute;left:0;right:0;bottom:-17px;text-align:center;font:9.5px/1 var(--font-mono);color:var(--muted);pointer-events:none}
+[data-theme="instrument"] .disp .dim{bottom:6px;color:#555}
+.crop{display:none}
+/* Devices */
+.dev{position:absolute;cursor:grab;background:var(--dev-body);border:var(--dev-border);box-shadow:var(--dev-shadow);
+  transition:left .35s cubic-bezier(.2,.8,.2,1),top .35s cubic-bezier(.2,.8,.2,1),width .35s,height .35s,opacity .25s,transform .2s}
+.dev .scr{position:absolute;inset:var(--dev-pad);overflow:hidden;background:var(--dev-screen)}
+.dev .island{position:absolute;top:5%;left:50%;transform:translateX(-50%);width:30%;height:3.2%;min-height:4px;border-radius:9px;background:var(--dev-ink)}
+.dev .hole{position:absolute;top:3.2%;left:50%;transform:translateX(-50%);width:6px;height:6px;border-radius:50%;background:var(--dev-ink)}
+.dev .cam{position:absolute;width:4px;height:4px;border-radius:50%;background:var(--dev-ink)}
+[data-theme="instrument"] .dev .island{background:transparent;border:1px solid var(--dev-ink)}
+.dev .lbl{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:4px;pointer-events:none;color:var(--dev-text)}
+.dev .lbl b{font-size:11px;font-weight:600;line-height:1.2}
+.dev .lbl small{color:var(--dev-sub);font-size:9.5px}
+[data-theme="instrument"] .dev .lbl b{font-family:var(--font-mono);font-size:9.5px;font-weight:500;text-transform:uppercase;letter-spacing:.06em}
+[data-theme="instrument"] .dev .lbl small{font-family:var(--font-mono);font-size:9px}
+.dev .num{position:absolute;inset:0;display:grid;place-items:center;font:700 40px/1 var(--font-head);color:var(--dev-text);opacity:0;transform:scale(.7);transition:opacity .2s,transform .3s cubic-bezier(.3,1.4,.5,1);pointer-events:none}
+.stage.identify .dev .num{opacity:1;transform:scale(1)}
+.stage.identify .dev .lbl{opacity:0}
+.dev .tab{position:absolute;left:50%;bottom:-9px;width:18px;height:4px;margin-left:-9px;border-radius:2px;background:var(--dc);display:none}
+[data-theme="instrument"] .dev .tab{display:block}
+.dev .led{position:absolute;right:7px;bottom:7px;width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.dev .led.off{background:var(--faint)}
+.dev.sel{outline:2px solid var(--sel);outline-offset:3px}
+.dev.drag{cursor:grabbing;transform:scale(1.03);z-index:20}
+.dev.free{opacity:.8}
+.dev.hidden{display:none}
+.dev.active{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{outline-color:transparent}}
+.dev.active{outline:2px solid var(--dc);outline-offset:4px}
+.dev.arrive .scr{animation:arrive .7s ease-out}
+@keyframes arrive{30%{filter:brightness(1.35)}}
+.stage.is-dragging .dev,.stage.is-dragging .portal{transition:left .09s linear,top .09s linear,width .09s,height .09s,opacity .2s}
+/* Portals: where the pointer crosses */
+.portal{position:absolute;pointer-events:none;z-index:5;transition:left .35s cubic-bezier(.2,.8,.2,1),top .35s cubic-bezier(.2,.8,.2,1),width .35s,height .35s,opacity .25s}
+.portal.line{background:var(--dc,var(--portal));border-radius:var(--portal-cap);box-shadow:var(--portal-glow)}
+.portal.beam{opacity:1}
+.portal.beam.v{background:linear-gradient(90deg,transparent,transparent),color-mix(in srgb,var(--dc,var(--portal)) calc(var(--beam-a)*100%),transparent)}
+.portal.beam.h{background:color-mix(in srgb,var(--dc,var(--portal)) calc(var(--beam-a)*100%),transparent)}
+.portal.dim{opacity:.3!important}
+.portal.live{animation:breathe 1.4s ease-in-out infinite}
+.cand{position:absolute;pointer-events:none;border-radius:1px;background:var(--cand);z-index:4}
+.cand.on{background:var(--dc,var(--portal));box-shadow:var(--portal-glow)}
+.cursor{position:absolute;left:0;top:0;width:15px;height:21px;pointer-events:none;z-index:30}
+.burst{position:absolute;pointer-events:none;z-index:25;border-radius:50%;background:radial-gradient(closest-side,var(--dc),transparent)}
+/* Stage overlays */
+.banner{position:absolute;left:50%;top:14px;transform:translate(-50%,-6px);opacity:0;pointer-events:none;transition:opacity .2s,transform .3s;z-index:40;
+  display:flex;align-items:center;gap:12px;padding:10px 10px 10px 14px;border-radius:var(--group-radius);background:var(--win);border:1px solid var(--line-2);box-shadow:0 14px 40px rgba(0,0,0,.18)}
+.banner.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.banner b{display:block;font-size:13px}
+.banner span{color:var(--muted);font-size:12px}
+.hint{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:41;max-width:470px;padding:9px 14px;border-radius:var(--group-radius);background:var(--win);border:1px solid var(--warn);color:var(--text);font-size:12px;opacity:0;transition:opacity .2s;pointer-events:none;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.15)}
+.hint.show{opacity:1}
+/* Tray */
+.tray{height:88px;flex:none;border-top:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:0 18px;background:var(--tray)}
+.tray.drop{background:color-mix(in srgb,var(--bad) 8%,var(--tray))}
+.tray .t{font-family:var(--font-label);color:var(--label-color);font-size:var(--label-size);text-transform:var(--label-transform);letter-spacing:var(--label-tracking);font-weight:var(--label-weight);width:76px;flex:none;line-height:1.3}
+.tray .empty{color:var(--faint);font-size:12.5px}
+.chip{display:flex;align-items:center;gap:12px;padding:9px 10px 9px 10px;border-radius:var(--group-radius);background:var(--chip);border:1px solid var(--chip-border);cursor:grab;position:relative}
+.chip .glyph{width:36px;height:36px;flex:none;display:grid;place-items:center}
+.chip b{display:block;font-size:12.5px;white-space:nowrap}
+.chip span{color:var(--muted);font-size:11.5px;white-space:nowrap}
+.chip .new{position:absolute;top:-8px;left:10px;font:700 9.5px/1 var(--font);letter-spacing:.06em;padding:3px 6px;border-radius:99px;background:var(--primary);color:var(--primary-text)}
+.tray .droptext{margin-left:auto;color:var(--faint);font-size:12px;opacity:0;transition:opacity .2s}
+.tray.dragging .droptext{opacity:1}
+.tray.drop .droptext{color:var(--bad)}
+/* Inspector */
+.insp{overflow:auto;padding:18px 18px 22px;display:flex;flex-direction:column;gap:14px}
+.insp>*{flex:none}
+.ihead{display:flex;align-items:center;gap:12px}
+.ihead .glyph{width:44px;height:44px;flex:none;border-radius:var(--group-radius);background:var(--panel);border:1px solid var(--panel-border);display:grid;place-items:center}
+.ihead input{all:unset;font-family:var(--font-head);font-size:15px;font-weight:650;width:100%;border-radius:4px;padding:2px 4px;margin-left:-4px}
+.ihead input:hover{background:var(--hover)}
+.ihead input:focus{background:var(--hover);box-shadow:0 0 0 2px var(--sel)}
+.status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11.5px}
+.status:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.status.off:before{background:var(--faint)}
+.group{background:var(--panel);border:1px solid var(--panel-border);border-radius:var(--group-radius);overflow:hidden}
+.gt{padding:10px 12px 0;font-family:var(--font-label);color:var(--label-color);font-size:var(--label-size);font-weight:var(--label-weight);text-transform:var(--label-transform);letter-spacing:var(--label-tracking)}
+.field{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;min-height:40px}
+.field+.field{border-top:1px solid var(--line)}
+.field label{font-size:12.5px}
+.field .sub{display:block;color:var(--faint);font-size:11px}
+.readout{padding:8px 12px 12px}
+.readout b{display:flex;align-items:center;gap:8px;font-size:13px}
+.readout b:before{content:"";width:10px;height:10px;border-radius:2px;background:var(--dc,var(--portal));flex:none}
+.readout span{color:var(--muted);font-size:12px}
+.bar{position:relative;height:4px;border-radius:2px;background:var(--line);margin-top:9px}
+.bar i{position:absolute;top:0;bottom:0;border-radius:2px;background:var(--dc,var(--portal));transition:left .3s,width .3s}
+.seg{display:inline-flex;padding:2px;border-radius:calc(var(--ctl-radius) + 2px);background:var(--hover);border:1px solid var(--line)}
+.seg button{all:unset;padding:3px 10px;border-radius:var(--ctl-radius);font-size:12px;color:var(--muted);cursor:default}
+.seg button.on{background:var(--win);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.15)}
+[data-theme="instrument"] .seg button.on{background:#2c2c2c;color:#ffb000}
+.sel-wrap{position:relative}
+.sel-wrap select{appearance:none;-webkit-appearance:none;background:var(--ctl);color:var(--ctl-text);border:1px solid var(--ctl-border);border-radius:var(--ctl-radius);padding:4px 26px 4px 10px;font-size:12px;max-width:170px;box-shadow:var(--ctl-shadow)}
+.sel-wrap:after{content:"";position:absolute;right:10px;top:50%;width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-70%) rotate(45deg);pointer-events:none;color:var(--ctl-text);opacity:.7}
+.sw{all:unset;width:34px;height:20px;border-radius:99px;background:var(--switch-off);position:relative;transition:background .2s;flex:none;cursor:default}
+[data-theme="instrument"] .sw{border-radius:3px}
+.sw:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:var(--knob-radius);background:var(--knob);box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .22s cubic-bezier(.3,1.3,.5,1)}
+.sw.on{background:var(--switch-on)}
+.sw.on:after{transform:translateX(14px)}
+.sw.lock{opacity:.5}
+.range{display:flex;align-items:center;gap:8px}
+.range input{-webkit-appearance:none;appearance:none;width:116px;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--switch-on) var(--p,50%),var(--switch-off) var(--p,50%))}
+.range input::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:var(--knob-radius);background:var(--knob);box-shadow:0 1px 3px rgba(0,0,0,.35);border:1px solid var(--line-2)}
+.range output{width:36px;text-align:right;color:var(--muted);font:11.5px var(--font-mono)}
+kbd{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:5px;background:var(--kbd-bg);border:1px solid var(--kbd-border);box-shadow:0 1px 0 var(--kbd-border);font:500 11px/1 var(--font-mono);color:var(--kbd-text)}
+.keys{display:flex;gap:4px;align-items:center}
+.note{color:var(--faint);font-size:11.5px;line-height:1.5}
+.note b{color:var(--muted);font-weight:600}
+.actions{display:flex;flex-direction:column;gap:8px}
+.actions .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.link{all:unset;color:var(--bad);font-size:12px;text-align:center;padding:4px;cursor:default;border-radius:6px}
+.link:hover{background:var(--hover)}
+.toast{position:fixed;left:50%;bottom:30px;transform:translate(-50%,10px);opacity:0;transition:opacity .2s,transform .3s;z-index:100;display:flex;align-items:center;gap:12px;padding:9px 10px 9px 14px;border-radius:var(--group-radius);background:var(--win);color:var(--text);border:1px solid var(--line-2);box-shadow:0 14px 40px rgba(0,0,0,.25);font-size:12.5px;pointer-events:none}
+.toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.toast .btn{height:24px}
+/* Other pages */
+.h2{font-family:var(--font-label);color:var(--label-color);font-size:var(--label-size);font-weight:var(--label-weight);text-transform:var(--label-transform);letter-spacing:var(--label-tracking);margin:24px 0 10px}
+.h2:first-child{margin-top:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.fx{border-radius:var(--group-radius);background:var(--panel);border:1px solid var(--panel-border);overflow:hidden;cursor:default}
+.fx.on{outline:2px solid var(--sel);outline-offset:2px}
+.fx .pv{height:118px;position:relative;overflow:hidden;background:#11141b}
+.fx .pv .seam{position:absolute;left:60%;top:0;bottom:0;width:1px;background:rgba(255,255,255,.1)}
+.fx .meta{padding:10px 12px}
+.fx .meta b{display:block;font-size:13px}
+.fx .meta span{color:var(--muted);font-size:11.5px}
+.pv-portal{position:absolute;left:60%;top:50%;width:40px;height:100px;transform:translate(-50%,-50%);border-radius:50%;background:radial-gradient(closest-side,#fff,rgba(var(--fx-rgb),.7) 35%,transparent);animation:pg 2.2s ease-in-out infinite}
+@keyframes pg{0%,100%{opacity:.2;transform:translate(-50%,-50%) scaleY(.6)}40%{opacity:1;transform:translate(-50%,-50%) scaleY(1)}}
+.pv-spark{position:absolute;left:60%;width:5px;height:2px;border-radius:2px;background:var(--fx);animation:sp 1.6s linear infinite}
+@keyframes sp{0%{transform:translateX(0);opacity:0}10%{opacity:1}100%{transform:translateX(70px) scaleX(4);opacity:0}}
+.pv-ring{position:absolute;left:60%;top:50%;width:84px;height:84px;margin:-42px 0 0 -42px;border-radius:50%;border:1.5px solid var(--fx);animation:sr 2.4s ease-out infinite;opacity:0}
+@keyframes sr{0%{transform:scale(.1);opacity:1}100%{transform:scale(1.6);opacity:0}}
+.pv-laser{position:absolute;left:calc(60% - 1px);width:3px;height:40px;border-radius:2px;background:linear-gradient(transparent,var(--fx),#fff);animation:lz 1.8s cubic-bezier(.2,.8,.2,1) infinite}
+@keyframes lz{0%{top:-40px}100%{top:118px}}
+.swatches{display:flex;gap:10px}
+.swatches button{all:unset;width:22px;height:22px;border-radius:50%;cursor:default;box-shadow:inset 0 0 0 1px rgba(0,0,0,.2)}
+.swatches button.on{box-shadow:0 0 0 2px var(--win),0 0 0 4px var(--text)}
+.list .field{padding:12px 14px}
+.stat{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stat div{padding:14px;border-radius:var(--group-radius);background:var(--panel);border:1px solid var(--panel-border)}
+.stat b{display:block;font:600 22px/1.2 var(--font-mono);letter-spacing:-.02em}
+.stat span{color:var(--muted);font-size:11.5px}
+.check{color:var(--ok);font-weight:600;font-size:12px}
+.devrow{display:flex;align-items:center;gap:14px}
+.devrow .glyph{width:34px;height:34px;display:grid;place-items:center;flex:none}
+.devrow .grow{flex:1;min-width:0}
+.devrow b{display:flex;align-items:center;gap:8px}
+.devrow b i{width:8px;height:8px;border-radius:2px;background:var(--dc)}
+.devrow span{color:var(--muted);font-size:11.5px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.steps div{padding:14px;border-radius:var(--group-radius);background:var(--panel);border:1px solid var(--panel-border)}
+.steps i{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--text);color:var(--win);font-style:normal;font-weight:700;font-size:11px;margin-bottom:8px}
+.steps b{display:block;margin-bottom:2px}
+.steps span{color:var(--muted);font-size:12px}
+.wrapmax{max-width:860px}
+::-webkit-scrollbar{width:10px}
+::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:99px;border:3px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-track{background:transparent}
+/* ── Instrument refinements ── */
+.nav button.on{box-shadow:inset 2px 0 0 var(--primary)}
+.statusbar{height:26px;flex:none;display:flex;align-items:center;gap:18px;padding:0 12px;border-top:1px solid var(--line);background:#121212;font:10.5px/1 var(--font-mono);color:var(--faint);letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;overflow:hidden}
+.statusbar b{color:var(--text);font-weight:500}
+.statusbar .sp{flex:1}
+.statusbar .amb{color:var(--primary)}
+.ruler{position:absolute;z-index:6;pointer-events:none;background:#121212;font:9px/1 var(--font-mono);color:#6a6a6a;overflow:hidden}
+.ruler.top{left:18px;right:0;top:0;height:18px;border-bottom:1px solid #262626}
+.ruler.left{left:0;top:18px;bottom:0;width:18px;border-right:1px solid #262626}
+.ruler.corner{left:0;top:0;width:18px;height:18px;border-right:1px solid #262626;border-bottom:1px solid #262626}
+.ruler .t{position:absolute;background:#333}
+.ruler.top .t{bottom:0;width:1px;height:4px}
+.ruler.top .t.maj{height:8px;background:#555}
+.ruler.left .t{right:0;height:1px;width:4px}
+.ruler.left .t.maj{width:8px;background:#555}
+.ruler.top .l{position:absolute;top:3px;margin-left:3px}
+.ruler.left .l{position:absolute;left:3px;margin-top:3px;writing-mode:vertical-rl;transform:rotate(180deg)}
+.ruler .mark{position:absolute;background:var(--primary)}
+.ruler.top .mark{bottom:0;width:1px;height:18px}
+.ruler.left .mark{right:0;height:1px;width:18px}
+.dev .id{position:absolute;left:7px;top:7px;font:9px/1 var(--font-mono);color:var(--dc);letter-spacing:.06em;pointer-events:none}
+</style>
+</head>
+<body data-theme="instrument">
+
+<div class="window">
+  <aside class="side">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="brand"><div class="mark"></div><div><b>oneCursor</b><small>Mockup · Instrument</small></div></div>
+    <nav class="nav" id="nav">
+      <button data-page="arrange" class="on"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="3" width="8" height="6" rx="1.2"/><rect x="11" y="2" width="3.5" height="7" rx="1"/><rect x="4" y="11" width="6" height="3" rx="1"/></svg>Arrange</button>
+      <button data-page="devices"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4.5" y="1.5" width="7" height="13" rx="1.8"/><path d="M7 12.2h2"/></svg>Devices</button>
+      <button data-page="feedback"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3M3.4 3.4l2.1 2.1M10.5 10.5l2.1 2.1M3.4 12.6l2.1-2.1M10.5 5.5l2.1-2.1"/></svg>Feedback</button>
+      <button data-page="shortcuts"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M5.5 5.5h5v5h-5zM5.5 5.5V4a1.5 1.5 0 1 0-1.5 1.5h1.5zM10.5 5.5V4A1.5 1.5 0 1 1 12 5.5h-1.5zM5.5 10.5V12A1.5 1.5 0 1 1 4 10.5h1.5zM10.5 10.5V12a1.5 1.5 0 1 0 1.5-1.5h-1.5z"/></svg>Shortcuts</button>
+      <button data-page="general"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>General</button>
+    </nav>
+    <div class="grow"></div>
+    <div class="meter">
+      <div class="tag">Bluetooth on</div>
+      <div class="row"><span>Connected</span><b id="mConn">4</b></div>
+      <div class="row"><span>Memory</span><b>14.2 MB</b></div>
+      <div class="row"><span>CPU</span><b>0.0%</b></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="head">
+      <div><h1 id="title">Arrange</h1><p id="subtitle"></p></div>
+      <div class="sp"></div>
+      <div class="pill" id="livePill"><i></i><span id="liveText"></span><kbd>Left ⌃ ×3</kbd></div>
+      <span id="headActions" style="display:flex;gap:6px">
+        <button class="btn ghost" id="bUndo" title="Undo (⌘Z)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3.5 2 6.5l3 3"/><path d="M2.5 6.5H10a4 4 0 0 1 0 8H7"/></svg>Undo</button>
+        <button class="btn" id="bIdentify">Identify</button>
+        <button class="btn" id="bPair">Pair device</button>
+      </span>
+    </header>
+    <div class="body">
+      <section class="page on" data-page="arrange">
+        <div class="canvas">
+          <div class="stage" id="stage">
+            <div class="banner" id="banner">
+              <div><b id="bannerTitle"></b><span>Push your pointer off the edge it sits beside. (In this mockup: click near an edge.)</span></div>
+              <button class="btn ghost" id="bCancelPlace">Cancel</button>
+            </div>
+            <div class="hint" id="hint"></div>
+          </div>
+          <div class="statusbar" id="sbar"></div>
+          <div class="tray" id="tray"></div>
+        </div>
+        <aside class="insp" id="insp"></aside>
+      </section>
+      <section class="page" data-page="devices"><div class="scroll"><div class="wrapmax" id="devicesPage"></div></div></section>
+      <section class="page" data-page="feedback"><div class="scroll"><div class="wrapmax" id="feedbackPage"></div></div></section>
+      <section class="page" data-page="shortcuts"><div class="scroll"><div class="wrapmax" id="shortcutsPage"></div></div></section>
+      <section class="page" data-page="general"><div class="scroll"><div class="wrapmax" id="generalPage"></div></div></section>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast"><span id="toastText"></span><button class="btn" id="toastBtn">Undo</button></div>
+
+<script>
+"use strict";
+// ───────────── Model ─────────────
+const GAP = 34, SNAP_PX = 64;
+const MODELS = {
+  "iphone":        {label:"iPhone 16 Pro",      kind:"iphone",   w:402,  h:874},
+  "iphone-max":    {label:"iPhone 16 Pro Max",  kind:"iphone",   w:440,  h:956},
+  "iphone-se":     {label:"iPhone SE",          kind:"iphone",   w:375,  h:667},
+  "ipad-air":      {label:"iPad Air 11″",       kind:"ipad",     w:820,  h:1180},
+  "ipad-pro":      {label:"iPad Pro 13″",       kind:"ipad",     w:1032, h:1376},
+  "android-phone": {label:"Android phone",      kind:"android",  w:412,  h:915},
+  "android-tablet":{label:"Android tablet",     kind:"android",  w:800,  h:1280},
+  "computer":      {label:"Computer (1080p)",   kind:"computer", w:1536, h:864},
+};
+const KIND = {iphone:"iPhone", ipad:"iPad", android:"Android", computer:"Computer"};
+const chainable = d => ["iphone","ipad"].includes(MODELS[d.model].kind);
+const displays = [
+  {id:"ext", name:"Studio Display", sub:"27″", x:-416, y:-1440, w:2560, h:1440},
+  {id:"mbp", name:"MacBook Pro",    sub:"Built-in", x:0, y:0, w:1728, h:1117, main:true, notch:true},
+];
+let devices = [
+  {id:"d1", name:"iPhone 16 Pro", model:"iphone",        landscape:false, connected:true, speed:1,   natural:true,  place:{anchor:"mbp", side:"right", offset:110}},
+  {id:"d2", name:"iPad Air",      model:"ipad-air",      landscape:true,  connected:true, speed:1,   natural:true,  place:{anchor:"d1",  side:"right", offset:30}},
+  {id:"d3", name:"Pixel 9",       model:"android-phone", landscape:false, connected:true, speed:1.2, natural:false, place:{anchor:"ext", side:"left",  offset:280}},
+  {id:"d4", name:"Galaxy Tab S9", model:"android-tablet",landscape:true,  connected:true, speed:1,   natural:false, place:null, fresh:true},
+];
+const S = {sel:{type:"dev",id:"d1"}, active:null, drag:null, placing:null, view:null, page:"arrange", fx:"portal", fxc:"#22d3ee", size:1};
+const hist = [];
+const $ = s => document.querySelector(s);
+const stage = $("#stage");
+const byId = id => devices.find(d => d.id === id);
+const dispById = id => displays.find(d => d.id === id);
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const idx = d => devices.indexOf(d) + 1;
+const dcOf = d => `var(--c${(idx(d)-1)%4+1})`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function sizeOf(d){ const m = MODELS[d.model]; return d.landscape && m.kind !== "computer" ? {w:m.h, h:m.w} : {w:m.w, h:m.h}; }
+function anchorRect(id, depth=0){ const disp = dispById(id); if (disp) return disp; const d = byId(id); return d ? rectOf(d, depth) : null; }
+function rectOf(d, depth=0){
+  if (!d || !d.place || depth > 8) return null;
+  const {w,h} = sizeOf(d);
+  if (d.place.free) return {x:d.place.free.x, y:d.place.free.y, w, h};
+  const a = anchorRect(d.place.anchor, depth+1); if (!a) return null;
+  const o = d.place.offset;
+  switch (d.place.side){
+    case "right": return {x:a.x+a.w+GAP, y:a.y+o, w, h};
+    case "left":  return {x:a.x-GAP-w,   y:a.y+o, w, h};
+    case "top":   return {x:a.x+o, y:a.y-GAP-h, w, h};
+    default:      return {x:a.x+o, y:a.y+a.h+GAP, w, h};
+  }
+}
+function descendants(id){ const out=[]; for (const d of devices) if (d.place && d.place.anchor === id){ out.push(d.id, ...descendants(d.id)); } return out; }
+const inter = (a,b) => a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h;
+function subtract(iv,a,b){ const r=[]; for (const [f,t] of iv){ if (b<=f||a>=t){r.push([f,t]);continue;} if (a>f) r.push([f,a]); if (b<t) r.push([b,t]); } return r; }
+function outerSegments(){
+  const out = [];
+  for (const d of displays) for (const side of ["left","right","top","bottom"]){
+    const vert = side==="left"||side==="right";
+    const line = side==="left"?d.x : side==="right"?d.x+d.w : side==="top"?d.y : d.y+d.h;
+    let iv = [[vert?d.y:d.x, vert?d.y+d.h:d.x+d.w]];
+    for (const o of displays){ if (o===d) continue;
+      const touch = side==="left"?Math.abs(o.x+o.w-line)<1 : side==="right"?Math.abs(o.x-line)<1 : side==="top"?Math.abs(o.y+o.h-line)<1 : Math.abs(o.y-line)<1;
+      if (touch) iv = subtract(iv, vert?o.y:o.x, vert?o.y+o.h:o.x+o.w);
+    }
+    for (const [from,to] of iv) if (to-from > 60) out.push({anchor:d.id, side, line, from, to});
+  }
+  return out;
+}
+function deviceSegments(ignore){
+  const out = [];
+  for (const d of devices){
+    if (ignore.has(d.id) || !chainable(d)) continue;
+    const r = rectOf(d); if (!r || d.place.free) continue;
+    out.push({anchor:d.id, side:"left", line:r.x, from:r.y, to:r.y+r.h}, {anchor:d.id, side:"right", line:r.x+r.w, from:r.y, to:r.y+r.h},
+             {anchor:d.id, side:"top", line:r.y, from:r.x, to:r.x+r.w},  {anchor:d.id, side:"bottom", line:r.y+r.h, from:r.x, to:r.x+r.w});
+  }
+  return out;
+}
+function placeFor(seg, w, h, fx, fy){
+  const vert = seg.side==="left"||seg.side==="right", len = vert ? h : w;
+  const minov = Math.min(180, len*0.45, (seg.to-seg.from)*0.9);
+  const lo = seg.from-len+minov, hi = seg.to-minov;
+  let x, y;
+  if (vert){ y = clamp(fy, Math.min(lo,hi), Math.max(lo,hi)); x = seg.side==="right" ? seg.line+GAP : seg.line-GAP-w; }
+  else     { x = clamp(fx, Math.min(lo,hi), Math.max(lo,hi)); y = seg.side==="bottom" ? seg.line+GAP : seg.line-GAP-h; }
+  const a = anchorRect(seg.anchor);
+  return {x, y, w, h, seg, dist:Math.hypot(x-fx, y-fy), place:{anchor:seg.anchor, side:seg.side, offset: vert ? y-a.y : x-a.x}};
+}
+function collides(r, ignore){
+  const s = 4, A = {x:r.x+s, y:r.y+s, w:r.w-2*s, h:r.h-2*s};
+  for (const d of displays) if (inter(A,d)) return true;
+  for (const v of devices){ if (ignore.has(v.id)) continue; const q = rectOf(v); if (q && !v.place.free && inter(A,q)) return true; }
+  return false;
+}
+function slide(seg, w, h, fx, fy, ign){
+  const vert = seg.side==="left"||seg.side==="right";
+  for (let k = 0; k <= 80; k++) for (const sg of k ? [1,-1] : [1]){
+    const p = placeFor(seg, w, h, fx + (vert?0:sg*k*30), fy + (vert?sg*k*30:0));
+    if (!collides(p, ign)){ p.dist = Math.hypot(p.x-fx, p.y-fy); return p; }
+  }
+  return null;
+}
+function bestSnap(id, fx, fy, thr){
+  const d = byId(id), {w,h} = sizeOf(d), ign = new Set([id, ...descendants(id)]);
+  let best = null;
+  for (const seg of [...outerSegments(), ...deviceSegments(ign)]){
+    const p = slide(seg, w, h, fx, fy, ign);
+    if (p && p.dist <= thr && (!best || p.dist < best.dist)) best = p;
+  }
+  return best;
+}
+function portalOf(d){
+  const r = rectOf(d), p = d.place; if (!r || !p || p.free) return null;
+  const a = anchorRect(p.anchor), vert = p.side==="left"||p.side==="right";
+  const from = vert?r.y:r.x, to = vert?r.y+r.h:r.x+r.w;
+  const segs = dispById(p.anchor) ? outerSegments().filter(s=>s.anchor===p.anchor&&s.side===p.side).map(s=>[s.from,s.to]) : [[vert?a.y:a.x, vert?a.y+a.h:a.x+a.w]];
+  let best = null;
+  for (const [f,t] of segs){ const lo = Math.max(f,from), hi = Math.min(t,to); if (hi-lo > 0 && (!best || hi-lo > best[1]-best[0])) best = [lo,hi]; }
+  if (!best) return null;
+  const line  = p.side==="right"?a.x+a.w : p.side==="left"?a.x : p.side==="top"?a.y : a.y+a.h;
+  const dline = p.side==="right"?r.x : p.side==="left"?r.x+r.w : p.side==="top"?r.y+r.h : r.y;
+  return {vert, side:p.side, from:best[0], to:best[1], line, dline, a, r};
+}
+
+// ───────────── View ─────────────
+function fit(){
+  const st = stage.getBoundingClientRect();
+  if (st.width < 10 || st.height < 10) return false;
+  let x0=Infinity, y0=Infinity, x1=-Infinity, y1=-Infinity;
+  for (const r of [...displays, ...devices.map(d=>rectOf(d)).filter(Boolean)]){ x0=Math.min(x0,r.x); y0=Math.min(y0,r.y); x1=Math.max(x1,r.x+r.w); y1=Math.max(y1,r.y+r.h); }
+  const m = 280; x0-=m; y0-=m; x1+=m; y1+=m;
+  const R = 18, aw = st.width - R, ah = st.height - R;
+  const s = Math.min(aw/(x1-x0), ah/(y1-y0));
+  S.view = {s, ox: x0 - (aw/s - (x1-x0))/2 - R/s, oy: y0 - (ah/s - (y1-y0))/2 - R/s};
+  return true;
+}
+const px = (x,y) => ({x:(x-S.view.ox)*S.view.s, y:(y-S.view.oy)*S.view.s});
+function toWorld(cx, cy){ const r = stage.getBoundingClientRect(); return {x:(cx-r.left)/S.view.s+S.view.ox, y:(cy-r.top)/S.view.s+S.view.oy}; }
+function place(el, r){ const p = px(r.x, r.y); el.style.left = p.x+"px"; el.style.top = p.y+"px"; el.style.width = r.w*S.view.s+"px"; el.style.height = r.h*S.view.s+"px"; }
+function glyph(model, landscape, size=32){
+  const m = MODELS[model], k = m.kind;
+  let w = landscape&&k!=="computer" ? m.h : m.w, h = landscape&&k!=="computer" ? m.w : m.h;
+  const sc = size/Math.max(w,h); w*=sc; h*=sc;
+  const r = k==="iphone"?w*.16 : k==="ipad"?Math.min(w,h)*.08 : k==="android"?Math.min(w,h)*.12 : 2;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><rect x="${(size-w)/2+.75}" y="${(size-h)/2+.75}" width="${w-1.5}" height="${h-1.5}" rx="${r}" fill="none" stroke="var(--glyph)" stroke-width="1.5"/></svg>`;
+}
+const nodes = {disp:{}, dev:{}, portal:{}};
+function ensureNodes(){
+  for (const d of displays) if (!nodes.disp[d.id]){
+    const el = document.createElement("div"); el.className = "disp";
+    el.innerHTML = `<div class="crop"></div><div class="scr">${d.main?'<div class="mb"></div>':""}${d.notch?'<div class="notch"></div>':""}</div><div class="lbl"><b>${d.name}</b><small>${d.sub} · ${d.w} × ${d.h}</small></div><div class="dim"><span>${d.w} pt</span></div>`;
+    el.addEventListener("pointerdown", () => { if (!S.placing) select({type:"disp", id:d.id}); });
+    stage.appendChild(el); nodes.disp[d.id] = el;
+  }
+  for (const d of devices) if (!nodes.dev[d.id]){
+    const el = document.createElement("div"); el.className = "dev";
+    el.addEventListener("pointerdown", e => startDrag(e, d.id));
+    stage.appendChild(el); nodes.dev[d.id] = el;
+    nodes.portal[d.id] = ["line","line","beam"].map(c => { const n = document.createElement("div"); n.className = "portal "+c; stage.appendChild(n); return n; });
+  }
+  for (const id of Object.keys(nodes.dev)) if (!byId(id)){ nodes.dev[id].remove(); nodes.portal[id].forEach(n=>n.remove()); delete nodes.dev[id]; delete nodes.portal[id]; }
+}
+function devInner(d, wpx, hpx){
+  const k = MODELS[d.model].kind, small = wpx < 58 || hpx < 58, minpx = Math.min(wpx,hpx);
+  const rad = k==="iphone" ? minpx*.17 : k==="ipad" ? minpx*.07 : k==="android" ? minpx*.13 : 4;
+  const port = !d.landscape || k==="computer";
+  let deco = "";
+  if (k==="iphone") deco = port ? `<div class="island"></div>` : `<div class="island" style="top:50%;left:5%;width:3.2%;height:30%;transform:translateY(-50%);min-width:4px"></div>`;
+  if (k==="android") deco = port ? `<div class="hole"></div>` : `<div class="hole" style="top:50%;left:3.2%;transform:translateY(-50%)"></div>`;
+  if (k==="ipad") deco = port ? `<div class="cam" style="top:2.2%;left:50%;transform:translateX(-50%)"></div>` : `<div class="cam" style="top:50%;left:2%;transform:translateY(-50%)"></div>`;
+  const {w,h} = sizeOf(d);
+  const lbl = small ? "" : `<div class="lbl"><b>${esc(d.name)}</b><small>${KIND[k]} · ${w}×${h}</small></div>`;
+  return {rad, html:`<div class="scr" style="border-radius:${Math.max(rad-3,1)}px">${deco}${lbl}</div>${small?"":`<span class="id">D${idx(d)}</span>`}<div class="num">${idx(d)}</div><div class="led ${d.connected?"":"off"}"></div><div class="tab"></div>`};
+}
+function render(){
+  ensureNodes();
+  if (!S.view && !fit()) return;
+  for (const d of displays){ const el = nodes.disp[d.id]; place(el, d); el.classList.toggle("sel", S.sel.type==="disp" && S.sel.id===d.id); }
+  stage.classList.toggle("dimmac", !!S.active);
+  for (const d of devices){
+    const el = nodes.dev[d.id], r = rectOf(d), pl = nodes.portal[d.id];
+    el.style.setProperty("--dc", dcOf(d)); pl.forEach(n => n.style.setProperty("--dc", dcOf(d)));
+    if (!r){ el.classList.add("hidden"); pl.forEach(n=>n.style.opacity=0); continue; }
+    el.classList.remove("hidden");
+    place(el, r);
+    const inner = devInner(d, r.w*S.view.s, r.h*S.view.s);
+    const key = d.name+d.model+d.landscape+d.connected+Math.round(r.w*S.view.s)+"x"+Math.round(r.h*S.view.s)+idx(d);
+    if (el.dataset.key !== key){ el.innerHTML = inner.html; el.dataset.key = key; }
+    el.style.borderRadius = inner.rad+"px";
+    el.classList.toggle("sel", S.sel.type==="dev" && S.sel.id===d.id);
+    el.classList.toggle("drag", S.drag?.id===d.id && S.drag.moved);
+    el.classList.toggle("free", !!d.place.free);
+    el.classList.toggle("active", S.active===d.id);
+    const [l1, l2, beam] = pl, P = portalOf(d);
+    if (!P){ pl.forEach(n=>n.style.opacity=0); continue; }
+    const t = parseFloat(getComputedStyle(document.body).getPropertyValue("--portal-w")) || 3, s = S.view.s;
+    if (P.vert){
+      const a = px(P.line, P.from), b = px(P.dline, P.from), hh = (P.to-P.from)*s;
+      Object.assign(l1.style,{left:a.x-t/2+"px", top:a.y+"px", width:t+"px", height:hh+"px"});
+      Object.assign(l2.style,{left:b.x-t/2+"px", top:b.y+"px", width:t+"px", height:hh+"px"});
+      Object.assign(beam.style,{left:Math.min(a.x,b.x)+t/2+"px", top:a.y+"px", width:Math.max(Math.abs(b.x-a.x)-t,0)+"px", height:hh+"px"});
+      beam.className = "portal beam v";
+    } else {
+      const a = px(P.from, P.line), b = px(P.from, P.dline), ww = (P.to-P.from)*s;
+      Object.assign(l1.style,{left:a.x+"px", top:a.y-t/2+"px", width:ww+"px", height:t+"px"});
+      Object.assign(l2.style,{left:b.x+"px", top:b.y-t/2+"px", width:ww+"px", height:t+"px"});
+      Object.assign(beam.style,{left:a.x+"px", top:Math.min(a.y,b.y)+t/2+"px", width:ww+"px", height:Math.max(Math.abs(b.y-a.y)-t,0)+"px"});
+      beam.className = "portal beam h";
+    }
+    const dim = S.drag && S.drag.moved && S.drag.id!==d.id && !descendants(S.drag.id).includes(d.id);
+    pl.forEach(n=>{ n.style.opacity = ""; n.classList.toggle("dim", !!dim); n.classList.toggle("live", S.active===d.id); });
+  }
+  renderTray();
+  drawRulers(); updateStatus();
+}
+
+// ───────────── Rulers + status bar (macOS global points; 0,0 = main display's top-left) ─────────────
+const rulers = {};
+const fmt = v => { v = Math.round(v); return (v < 0 ? "−" : "") + Math.abs(v); };
+function drawRulers(){
+  if (!rulers.top) for (const k of ["top","left","corner"]){ const r = document.createElement("div"); r.className = "ruler "+k; stage.appendChild(r); rulers[k] = r; }
+  const st = stage.getBoundingClientRect(), s = S.view.s, key = [s, S.view.ox, S.view.oy, st.width, st.height].join();
+  if (rulers.key === key) return; rulers.key = key;
+  const step = [100,250,500,1000,2000,5000].find(v => v*s >= 64) || 5000, minor = step/5, R = 18;
+  const build = axis => {
+    const len = axis==="x" ? st.width : st.height, o = axis==="x" ? S.view.ox : S.view.oy, pos = axis==="x" ? "left" : "top";
+    let h = "";
+    for (let v = Math.ceil(o/minor)*minor; v <= o + len/s; v += minor){
+      const p = (v - o)*s - R, maj = Math.abs(v/step - Math.round(v/step)) < 1e-6;
+      if (p < 0) continue;
+      h += `<i class="t${maj?" maj":""}" style="${pos}:${p}px"></i>`;
+      if (maj) h += `<span class="l" style="${pos}:${p}px">${fmt(v)}</span>`;
+    }
+    return h + `<i class="mark" id="mk${axis}" style="display:none"></i>`;
+  };
+  rulers.top.innerHTML = build("x"); rulers.left.innerHTML = build("y");
+}
+function updateStatus(){
+  const sb = $("#sbar"); if (!sb || !S.view) return;
+  const placed = devices.filter(d => d.place && !d.place.free).length;
+  const drag = S.drag && S.drag.moved ? (S.drag.snap ? `<span class="amb">Snap · ${edgeName(S.drag.snap.place)}</span>` : `<span>Free · drop on an edge</span>`) : "";
+  const cur = S.cur ? `<span><b>X</b> ${fmt(S.cur.x)}&nbsp; <b>Y</b> ${fmt(S.cur.y)} pt</span>` : `<span>Pointer —</span>`;
+  sb.innerHTML = `<span><b>${displays.length}</b> displays</span><span><b>${placed}</b> placed</span><span><b>${devices.length - placed}</b> waiting</span>${drag}<span class="sp"></span>${cur}<span>1 px = ${(1/S.view.s).toFixed(1)} pt</span>`;
+}
+stage.addEventListener("pointermove", e => {
+  if (!S.view) return;
+  const r = stage.getBoundingClientRect(); S.cur = toWorld(e.clientX, e.clientY);
+  const mx = $("#mkx"), my = $("#mky");
+  if (mx){ mx.style.display = ""; mx.style.left = (e.clientX - r.left - 18)+"px"; }
+  if (my){ my.style.display = ""; my.style.top = (e.clientY - r.top - 18)+"px"; }
+  updateStatus();
+});
+stage.addEventListener("pointerleave", () => { S.cur = null; for (const q of ["#mkx","#mky"]){ const n = $(q); if (n) n.style.display = "none"; } updateStatus(); });
+
+// ───────────── Drag ─────────────
+let candNodes = [];
+function drawCandidates(chosen){
+  candNodes.forEach(n=>n.remove()); candNodes = [];
+  if (!S.drag || !S.drag.moved) return;
+  const ign = new Set([S.drag.id, ...descendants(S.drag.id)]), dc = dcOf(byId(S.drag.id));
+  for (const seg of [...outerSegments(), ...deviceSegments(ign)]){
+    const n = document.createElement("div"); n.className = "cand"; n.style.setProperty("--dc", dc);
+    const on = chosen && chosen.anchor===seg.anchor && chosen.side===seg.side && chosen.from===seg.from;
+    if (on) n.classList.add("on");
+    const t = on ? 3 : 2;
+    if (seg.side==="left"||seg.side==="right"){ const a = px(seg.line, seg.from); Object.assign(n.style,{left:a.x-t/2+"px", top:a.y+"px", width:t+"px", height:(seg.to-seg.from)*S.view.s+"px"}); }
+    else { const a = px(seg.from, seg.line); Object.assign(n.style,{left:a.x+"px", top:a.y-t/2+"px", width:(seg.to-seg.from)*S.view.s+"px", height:t+"px"}); }
+    stage.appendChild(n); candNodes.push(n);
+  }
+}
+function startDrag(e, id, fromTray=false){
+  if (S.placing || e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const d = byId(id), r = rectOf(d), w = toWorld(e.clientX, e.clientY), sz = sizeOf(d);
+  S.drag = {id, sx:e.clientX, sy:e.clientY, moved:false, fromTray, orig: d.place ? JSON.parse(JSON.stringify(d.place)) : null,
+            gx: r ? w.x-r.x : sz.w/2, gy: r ? w.y-r.y : sz.h/2, snap:null, pushed:false, hinted:false};
+  const el = e.currentTarget;
+  try { el.setPointerCapture(e.pointerId); } catch {}
+  const move = ev => dragMove(ev), up = ev => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); dragEnd(ev); };
+  el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  if (fromTray) dragMove(e, true);
+}
+function dragMove(e, force=false){
+  const D = S.drag; if (!D) return;
+  if (!D.moved && !force && Math.hypot(e.clientX-D.sx, e.clientY-D.sy) < 4) return;
+  if (!D.pushed){ pushHist(); D.pushed = true; }
+  D.moved = true; stage.classList.add("is-dragging"); $("#tray").classList.add("dragging");
+  const d = byId(D.id), w = toWorld(e.clientX, e.clientY), fx = w.x-D.gx, fy = w.y-D.gy;
+  D.snap = bestSnap(D.id, fx, fy, SNAP_PX/S.view.s);
+  d.place = D.snap ? D.snap.place : {free:{x:fx, y:fy}};
+  $("#tray").classList.toggle("drop", inTray(e) && !D.fromTray);
+  if (!D.snap && !D.hinted){
+    const thr = SNAP_PX/S.view.s, me = {x:fx, y:fy, ...sizeOf(d)};
+    for (const o of devices){ if (o.id===D.id || chainable(o)) continue; const q = rectOf(o); if (!q || o.place.free) continue;
+      if (inter({x:me.x-thr, y:me.y-thr, w:me.w+2*thr, h:me.h+2*thr}, q)){ showHint(`Can't chain from ${KIND[MODELS[o.model].kind]}: oneCursor only estimates the pointer there, so its far edge isn't reliable. Attach to the Mac, an iPhone or an iPad.`); D.hinted = true; break; } }
+  }
+  render(); drawCandidates(D.snap?.seg);
+}
+function inTray(e){ const r = $("#tray").getBoundingClientRect(); return e.clientY >= r.top && e.clientY <= r.bottom && e.clientX >= r.left && e.clientX <= r.right; }
+function dragEnd(e){
+  const D = S.drag; if (!D) return;
+  const d = byId(D.id);
+  stage.classList.remove("is-dragging"); $("#tray").classList.remove("dragging","drop"); hideHint();
+  if (!D.moved){ S.drag = null; select({type:"dev", id:D.id}); return; }
+  if (inTray(e) && !D.fromTray) unplace(d, true);
+  else if (D.snap){ d.place = D.snap.place; d.fresh = false; settle(); if (D.fromTray) toast(`${d.name} placed`); }
+  else d.place = D.orig;
+  S.drag = null; drawCandidates(null);
+  S.sel = {type:"dev", id:d.id}; S.view = null; render(); renderInspector();
+}
+function unplace(d, withToast){
+  const kids = descendants(d.id).map(byId);
+  d.place = null; kids.forEach(k => k.place = null);
+  if (S.active === d.id) S.active = null;
+  if (withToast) toast(kids.length ? `${d.name} and ${kids.map(k=>k.name).join(", ")} removed` : `${d.name} removed from the arrangement`, true);
+}
+function settle(){
+  const order = []; const visit = id => { for (const d of devices) if (d.place && !d.place.free && d.place.anchor===id){ order.push(d); visit(d.id); } };
+  displays.forEach(x => visit(x.id));
+  for (const d of order){
+    const r = rectOf(d); if (!r) continue;
+    const ign = new Set([d.id, ...descendants(d.id)]);
+    if (!collides(r, ign)) continue;
+    const s = bestSnap(d.id, r.x, r.y, 4000);
+    if (s) d.place = s.place; else { unplace(d); toast(`No room for ${d.name}, moved to Not placed`); }
+  }
+}
+
+// ───────────── Push to place ─────────────
+let placeCand = null, placeNode = null;
+function startPlacing(id){ const d = byId(id); S.placing = id; S.sel = {type:"dev", id}; renderInspector(); $("#bannerTitle").textContent = `Where is ${d.name}?`; $("#banner").classList.add("show"); stage.classList.add("placing"); }
+function stopPlacing(){ S.placing = null; $("#banner").classList.remove("show"); stage.classList.remove("placing"); placeCand = null; drawPlaceCand(null); }
+function nearestEdge(w){
+  const thr = 60/S.view.s, ign = new Set([S.placing, ...descendants(S.placing)]);
+  let best = null;
+  for (const seg of [...outerSegments(), ...deviceSegments(ign)]){
+    const vert = seg.side==="left"||seg.side==="right", along = vert ? w.y : w.x, across = vert ? w.x : w.y;
+    if (along < seg.from || along > seg.to) continue;
+    const dd = Math.abs(across-seg.line); if (dd > thr) continue;
+    if (!best || dd < best.dd) best = {seg, dd, along};
+  }
+  return best;
+}
+function drawPlaceCand(c){
+  if (!placeNode){ placeNode = document.createElement("div"); placeNode.className = "cand on"; stage.appendChild(placeNode); }
+  if (!c){ placeNode.style.display = "none"; return; }
+  placeNode.style.display = ""; placeNode.style.setProperty("--dc", dcOf(byId(S.placing)));
+  const seg = c.seg, t = 4;
+  if (seg.side==="left"||seg.side==="right"){ const a = px(seg.line, seg.from); Object.assign(placeNode.style,{left:a.x-t/2+"px", top:a.y+"px", width:t+"px", height:(seg.to-seg.from)*S.view.s+"px"}); }
+  else { const a = px(seg.from, seg.line); Object.assign(placeNode.style,{left:a.x+"px", top:a.y-t/2+"px", width:(seg.to-seg.from)*S.view.s+"px", height:t+"px"}); }
+}
+stage.addEventListener("pointermove", e => { if (!S.placing) return; placeCand = nearestEdge(toWorld(e.clientX, e.clientY)); drawPlaceCand(placeCand); });
+stage.addEventListener("pointerdown", e => {
+  if (!S.placing){ if (e.target === stage){ S.sel = {type:"none"}; render(); renderInspector(); } return; }
+  const c = placeCand; if (!c) return;
+  const d = byId(S.placing), {w,h} = sizeOf(d), seg = c.seg, vert = seg.side==="left"||seg.side==="right";
+  const p = slide(seg, w, h, vert ? 0 : c.along - w/2, vert ? c.along - h/2 : 0, new Set([d.id, ...descendants(d.id)]));
+  if (!p){ toast("No room on that edge. Try another."); return; }
+  pushHist(); d.place = p.place; d.fresh = false; stopPlacing();
+  S.view = null; render(); renderInspector(); setTimeout(() => showCrossing(d.id), 380);
+});
+
+// ───────────── Effects ─────────────
+function showCrossing(id){
+  const d = byId(id), P = portalOf(d); if (!P){ toast("Place the device first"); return; }
+  const mid = (P.from+P.to)/2, ar = P.a, r = P.r;
+  const inA = Math.min(380, (P.vert?ar.w:ar.h)/2), inD = Math.min(300, (P.vert?r.w:r.h)/2), sign = (P.side==="right"||P.side==="bottom") ? 1 : -1;
+  let s0, s1, s2;
+  if (P.vert){ s0 = px(P.line - sign*inA, mid); s1 = px((P.line+P.dline)/2, mid); s2 = px(P.dline + sign*inD, clamp(mid, r.y+60, r.y+r.h-60)); }
+  else       { s0 = px(mid, P.line - sign*inA); s1 = px(mid, (P.line+P.dline)/2); s2 = px(clamp(mid, r.x+60, r.x+r.w-60), P.dline + sign*inD); }
+  const c = document.createElement("div"); c.className = "cursor";
+  c.innerHTML = `<svg width="15" height="21" viewBox="0 0 12 18"><path d="M0 0v16l4.2-3.8 3.6 6.8 2.6-1.4-3.6-6.8H12z" fill="#fff" stroke="#111" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
+  stage.appendChild(c);
+  c.animate([{transform:`translate(${s0.x}px,${s0.y}px)`, opacity:0},{transform:`translate(${s0.x}px,${s0.y}px)`, opacity:1, offset:.12},
+             {transform:`translate(${s1.x}px,${s1.y}px)`, offset:.55},{transform:`translate(${s2.x}px,${s2.y}px)`, opacity:1, offset:.9},
+             {transform:`translate(${s2.x}px,${s2.y}px)`, opacity:0}], {duration:1500, easing:"cubic-bezier(.55,0,.6,1)"}).onfinish = () => c.remove();
+  setTimeout(() => {
+    const b = document.createElement("div"); b.className = "burst"; b.style.setProperty("--dc", dcOf(d));
+    const bw = P.vert ? 40 : 130, bh = P.vert ? 130 : 40;
+    Object.assign(b.style,{left:s1.x-bw/2+"px", top:s1.y-bh/2+"px", width:bw+"px", height:bh+"px"});
+    stage.appendChild(b);
+    b.animate([{transform:"scale(.2)", opacity:.9},{transform:"scale(1.4)", opacity:0}], {duration:600, easing:"cubic-bezier(.2,.8,.2,1)"}).onfinish = () => b.remove();
+    const el = nodes.dev[id]; el.classList.remove("arrive"); void el.offsetWidth; el.classList.add("arrive");
+  }, 825);
+}
+let hintT, toastT;
+function showHint(t){ $("#hint").textContent = t; $("#hint").classList.add("show"); clearTimeout(hintT); hintT = setTimeout(hideHint, 4200); }
+function hideHint(){ $("#hint").classList.remove("show"); }
+function toast(t, undoable=false){ $("#toastText").textContent = t; $("#toastBtn").style.display = undoable ? "" : "none"; $("#toast").classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => $("#toast").classList.remove("show"), 3200); }
+$("#toastBtn").onclick = () => { undo(); $("#toast").classList.remove("show"); };
+function pushHist(){ hist.push(JSON.stringify(devices)); if (hist.length > 60) hist.shift(); }
+function undo(){
+  const s = hist.pop(); if (!s){ toast("Nothing to undo"); return; }
+  devices = JSON.parse(s);
+  if (S.sel.type==="dev" && !byId(S.sel.id)) S.sel = {type:"none"};
+  if (S.active && !byId(S.active)) S.active = null;
+  S.view = null; render(); renderInspector(); renderPages(); updateLive();
+}
+
+// ───────────── Tray ─────────────
+function renderTray(){
+  const tray = $("#tray"), list = devices.filter(d => !d.place || (S.drag && S.drag.id===d.id && S.drag.fromTray));
+  const key = list.map(d=>d.id+d.name+d.model+d.landscape+(d.fresh?1:0)).join("|") + (S.drag?.moved?"drag":"");
+  if (tray.dataset.key === key) return; tray.dataset.key = key;
+  tray.innerHTML = `<div class="t">Not placed</div>` + (list.length ? "" : `<div class="empty">Every device has a place. Drag one here to take it out.</div>`);
+  for (const d of list){
+    const c = document.createElement("div"); c.className = "chip";
+    c.innerHTML = `${d.fresh?'<span class="new">NEW</span>':""}<div class="glyph">${glyph(d.model, d.landscape, 32)}</div><div><b>${esc(d.name)}</b><span>Drag it onto an edge</span></div><button class="btn" style="height:26px">Place with pointer</button>`;
+    c.querySelector("button").addEventListener("pointerdown", e => e.stopPropagation());
+    c.querySelector("button").onclick = () => startPlacing(d.id);
+    c.addEventListener("pointerdown", e => { if (!S.drag) startDrag(e, d.id, true); });
+    tray.appendChild(c);
+  }
+  const t = document.createElement("div"); t.className = "droptext"; t.textContent = S.drag && !S.drag.fromTray ? "Drop here to remove from the arrangement" : "";
+  tray.appendChild(t);
+}
+
+// ───────────── Inspector ─────────────
+function select(sel){ S.sel = sel; render(); renderInspector(); }
+function edgeName(p){ const a = dispById(p.anchor) ? dispById(p.anchor).name : byId(p.anchor)?.name; return `${p.side[0].toUpperCase()+p.side.slice(1)} edge of ${a}`; }
+function renderInspector(){
+  const box = $("#insp");
+  if (S.sel.type === "disp"){
+    const d = dispById(S.sel.id), kids = devices.filter(v => v.place && v.place.anchor === d.id);
+    box.style.removeProperty("--dc");
+    box.innerHTML = `<div class="ihead"><div class="glyph"><svg width="26" height="22" viewBox="0 0 26 22" fill="none" stroke="var(--glyph)" stroke-width="1.5"><rect x="1" y="1" width="24" height="15" rx="2"/><path d="M9 21h8M13 16v5"/></svg></div>
+        <div><input value="${d.name}" readonly><div class="status">${d.main?"Main display · ":""}${d.w} × ${d.h} pt</div></div></div>
+      <div class="group"><div class="gt">Devices on this display</div>
+        ${kids.length ? kids.map(k=>`<div class="field" style="--dc:${dcOf(k)}"><label>${esc(k.name)}<span class="sub">${k.place.side} edge</span></label><button class="btn ghost" data-sel="${k.id}">Show</button></div>`).join("") : `<div class="field"><span class="note">Nothing attached. Drag a device to an outer edge.</span></div>`}</div>
+      <p class="note">Displays follow <b>System Settings › Displays</b>. Edges where two displays meet never send the pointer to a device.</p>`;
+    box.querySelectorAll("[data-sel]").forEach(b => b.onclick = () => select({type:"dev", id:b.dataset.sel}));
+    return;
+  }
+  if (S.sel.type !== "dev" || !byId(S.sel.id)){ box.innerHTML = `<div style="margin:auto;text-align:center;max-width:220px" class="note">Select a device or display.</div>`; return; }
+  const d = byId(S.sel.id), m = MODELS[d.model], k = m.kind, P = portalOf(d), abs = k==="iphone"||k==="ipad";
+  box.style.setProperty("--dc", dcOf(d));
+  let placement;
+  if (P){
+    const a = dispById(d.place.anchor) || rectOf(byId(d.place.anchor));
+    const full = P.vert ? [a.y, a.y+a.h] : [a.x, a.x+a.w], L = (P.from-full[0])/(full[1]-full[0])*100, W = (P.to-P.from)/(full[1]-full[0])*100;
+    const chained = !dispById(d.place.anchor);
+    placement = `<div class="readout"><b>${edgeName(d.place)}</b><span>${chained?"Chained through "+esc(byId(d.place.anchor).name):"Crosses along "+Math.round(W)+"% of this edge"}</span><div class="bar"><i style="left:${L}%;width:${W}%"></i></div></div>`;
+  } else placement = `<div class="readout"><b>Not placed</b><span>Drag it onto an edge, or push the pointer toward it.</span></div>`;
+  box.innerHTML = `
+    <div class="ihead"><div class="glyph">${glyph(d.model, d.landscape, 28)}</div>
+      <div style="flex:1;min-width:0"><input id="iName" value="${esc(d.name)}" spellcheck="false"><div class="status ${d.connected?"":"off"}">${d.connected?"Connected":"Not connected"}</div></div></div>
+    <div class="group"><div class="gt">Placement</div>${placement}
+      <div class="field" style="border-top:1px solid var(--line)"><button class="btn block" id="iPlace">Place with pointer</button></div></div>
+    <div class="group"><div class="gt">Device</div>
+      <div class="field"><label>Model</label><div class="sel-wrap"><select id="iModel">${Object.entries(MODELS).map(([key,v])=>`<option value="${key}" ${key===d.model?"selected":""}>${v.label}</option>`).join("")}</select></div></div>
+      ${k!=="computer"?`<div class="field"><label>Orientation</label><div class="seg" id="iOrient"><button data-v="0" class="${!d.landscape?"on":""}">Portrait</button><button data-v="1" class="${d.landscape?"on":""}">Landscape</button></div></div>`:""}</div>
+    <div class="group"><div class="gt">Pointer</div>
+      <div class="field"><label>Speed</label><div class="range"><input type="range" id="iSpeed" min="0.5" max="2" step="0.1" value="${d.speed}"><output id="oSpeed">${d.speed.toFixed(1)}×</output></div></div>
+      <div class="field"><label>Natural scrolling</label><button class="sw ${d.natural?"on":""}" id="iNatural"></button></div>
+      <div class="field"><label>Tracking<span class="sub">${abs?"The pointer lands exactly where you cross":`${KIND[k]} has no exact-position mode`}</span></label><span class="check" style="color:${abs?"var(--ok)":"var(--warn)"}">${abs?"Exact":"Estimated"}</span></div></div>
+    <div class="group"><div class="field"><label>Jump here</label><div class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>${idx(d)}</kbd></div></div></div>
+    <div class="actions">
+      <div class="two"><button class="btn primary" id="iControl">${S.active===d.id?"Return to Mac":"Take control"}</button><button class="btn" id="iCross">Show crossing</button></div>
+      ${d.place?`<button class="btn ghost" id="iRemove">Remove from arrangement</button>`:""}
+      <button class="link" id="iForget">Forget this device…</button></div>`;
+  $("#iName").oninput = e => { d.name = e.target.value || "Untitled"; render(); renderPages(); updateLive(); };
+  $("#iName").onkeydown = e => { if (e.key==="Enter") e.target.blur(); };
+  $("#iPlace").onclick = () => startPlacing(d.id);
+  $("#iModel").onchange = e => {
+    pushHist(); const was = chainable(d); d.model = e.target.value; const nk = MODELS[d.model].kind;
+    if (nk==="ipad") d.landscape = true; else if (nk!=="computer" && MODELS[d.model].w < 600) d.landscape = false;
+    if (was && !chainable(d)){ const kids = devices.filter(v=>v.place && v.place.anchor===d.id); kids.forEach(v=>unplace(v)); if (kids.length) toast(`${kids.map(v=>v.name).join(", ")} can't stay chained to ${KIND[nk]}`, true); }
+    settle(); S.view = null; render(); renderInspector(); renderPages();
+  };
+  box.querySelectorAll("#iOrient button").forEach(b => b.onclick = () => { if (+b.dataset.v === +d.landscape) return; pushHist(); d.landscape = !!+b.dataset.v; settle(); S.view = null; render(); renderInspector(); });
+  const sp = $("#iSpeed"), setP = () => sp.style.setProperty("--p", ((sp.value-0.5)/1.5*100)+"%"); setP();
+  sp.oninput = () => { d.speed = +sp.value; $("#oSpeed").textContent = d.speed.toFixed(1)+"×"; setP(); };
+  $("#iNatural").onclick = e => { d.natural = !d.natural; e.currentTarget.classList.toggle("on", d.natural); };
+  $("#iControl").onclick = () => { if (!d.place){ toast("Place it first, or press ⌃⌥"+idx(d)); return; } S.active = S.active===d.id ? null : d.id; if (S.active) showCrossing(d.id); updateLive(); render(); renderInspector(); };
+  $("#iCross").onclick = () => showCrossing(d.id);
+  if ($("#iRemove")) $("#iRemove").onclick = () => { pushHist(); unplace(d, true); S.view = null; render(); renderInspector(); };
+  $("#iForget").onclick = () => { pushHist(); descendants(d.id).map(byId).forEach(v=>v.place=null); devices = devices.filter(v=>v!==d); if (S.active===d.id) S.active=null; S.sel = {type:"none"}; S.view = null; render(); renderInspector(); renderPages(); updateLive(); toast(`Forgot ${d.name}`, true); };
+}
+function updateLive(){
+  const d = S.active && byId(S.active);
+  $("#livePill").classList.toggle("show", !!d);
+  if (d){ $("#liveText").textContent = `On ${d.name}`; $("#livePill").style.setProperty("--dc", dcOf(d)); }
+  $("#mConn").textContent = devices.filter(v=>v.connected).length;
+}
+
+// ───────────── Other pages ─────────────
+const FX = [
+  {id:"portal",   name:"Portal Glow",      sub:"A soft burst at the crossing", pv:`<div class="pv-portal"></div>`},
+  {id:"membrane", name:"Elastic Membrane", sub:"The edge stretches as you push", pv:`<svg style="position:absolute;inset:0" width="100%" height="100%" viewBox="0 0 200 118" preserveAspectRatio="none"><path fill="none" stroke="var(--fx)" stroke-width="2"><animate attributeName="d" dur="1.8s" repeatCount="indefinite" values="M120 0 Q120 59 120 118;M120 0 Q146 59 120 118;M120 0 Q113 59 120 118;M120 0 Q120 59 120 118" keyTimes="0;.35;.6;1"/></path></svg>`},
+  {id:"sparks",   name:"Velocity Sparks",  sub:"Sparks fly at your crossing speed", pv:[12,30,47,62,78,95,104].map((y,i)=>`<i class="pv-spark" style="top:${y}px;animation-delay:${(i*0.23)%1.6}s"></i>`).join("")},
+  {id:"sonar",    name:"Sonar Ripple",     sub:"Rings spread from where you land", pv:[0,0.8,1.6].map(t=>`<i class="pv-ring" style="animation-delay:${t}s"></i>`).join("")},
+  {id:"laser",    name:"Edge Laser Sweep", sub:"A beam traces the edge you crossed", pv:`<i class="pv-laser"></i>`},
+];
+const FXC = [["Cyan","#22d3ee","34,211,238"],["Violet","#a78bfa","167,139,250"],["Emerald","#34d399","52,211,153"],["Amber","#fbbf24","251,191,36"],["White","#f8fafc","248,250,252"]];
+function renderPages(){
+  $("#devicesPage").innerHTML = `
+    <div class="h2">Paired devices</div>
+    <div class="group list">${devices.map(d=>`<div class="field devrow" style="--dc:${dcOf(d)}"><div class="glyph">${glyph(d.model,d.landscape,28)}</div><div class="grow"><b><i></i>${esc(d.name)}</b><span>${MODELS[d.model].label} · ${d.place && !d.place.free ? edgeName(d.place) : "Not placed"}</span></div>
+      <span class="status ${d.connected?"":"off"}">${d.connected?"Connected":"Offline"}</span><div class="keys" style="margin-left:14px"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>${idx(d)}</kbd></div><button class="btn ghost" data-go="${d.id}">Arrange</button></div>`).join("")}</div>
+    <div class="h2">Pair a new device</div>
+    <div class="steps">
+      <div><i>1</i><b>Open Bluetooth on the device</b><span>iPhone/iPad: Settings › Bluetooth. Android: Connected devices › Pair new device.</span></div>
+      <div><i>2</i><b>Tap your Mac's name</b><span>iPhone lists oneCursor under your Mac's own name. Nothing to install.</span></div>
+      <div><i>3</i><b>Push toward it</b><span>oneCursor asks where it sits. Push the pointer off that edge.</span></div>
+    </div>`;
+  $("#devicesPage").querySelectorAll("[data-go]").forEach(b => b.onclick = () => { go("arrange"); select({type:"dev", id:b.dataset.go}); });
+  $("#feedbackPage").innerHTML = `
+    <div class="h2">Crossing animation</div>
+    <div class="cards">${FX.map(f=>`<div class="fx ${S.fx===f.id?"on":""}" data-fx="${f.id}"><div class="pv"><div class="seam"></div>${f.pv}</div><div class="meta"><b>${f.name}</b><span>${f.sub}</span></div></div>`).join("")}</div>
+    <div class="h2">Look and feel</div>
+    <div class="group list">
+      <div class="field"><label>Animation colour</label><div class="swatches">${FXC.map(([n,h])=>`<button title="${n}" data-c="${h}" style="background:${h}" class="${S.fxc===h?"on":""}"></button>`).join("")}</div></div>
+      <div class="field"><label>Size</label><div class="range"><input type="range" id="fSize" min="0.5" max="2" step="0.25" value="${S.size}"><output id="oSize">${S.size}×</output></div></div>
+      <div class="field"><label>Glow as the pointer nears a device edge</label><button class="sw on" data-tog></button></div>
+      <div class="field"><label>Sound on crossing</label><button class="sw on" data-tog></button></div>
+      <div class="field"><label>Trackpad haptic</label><button class="sw on" data-tog></button></div>
+    </div>`;
+  $("#feedbackPage").querySelectorAll("[data-fx]").forEach(c => c.onclick = () => { S.fx = c.dataset.fx; renderPages(); });
+  $("#feedbackPage").querySelectorAll("[data-c]").forEach(b => b.onclick = () => { const a = FXC.find(x=>x[1]===b.dataset.c); S.fxc = a[1]; document.documentElement.style.setProperty("--fx", a[1]); document.documentElement.style.setProperty("--fx-rgb", a[2]); renderPages(); });
+  const fs = $("#fSize"), setF = () => fs.style.setProperty("--p", ((fs.value-0.5)/1.5*100)+"%"); setF();
+  fs.oninput = () => { S.size = +fs.value; $("#oSize").textContent = S.size+"×"; setF(); };
+  $("#feedbackPage").querySelectorAll("[data-tog]").forEach(b => b.onclick = () => b.classList.toggle("on"));
+  const row = (l, keys, sub="") => `<div class="field"><label>${l}${sub?`<span class="sub">${sub}</span>`:""}</label><div class="keys">${keys.map(k=>`<kbd>${k}</kbd>`).join("")}</div></div>`;
+  $("#shortcutsPage").innerHTML = `
+    <div class="h2">Move between screens</div>
+    <div class="group list">${row("Jump to device 1–9", ["⌃","⌥","1…9"], "Press again to come back")}${row("Toggle the last device", ["⌃","⌥","W"])}${row("Always return to the Mac", ["Left ⌃","Left ⌃","Left ⌃"], "Failsafe, works any time")}</div>
+    <div class="h2">Safety</div>
+    <div class="group list">
+      <div class="field"><label>Release every key and button when control returns<span class="sub">Also on sleep, disconnect, Bluetooth reset, secure input and quit</span></label><button class="sw on lock"></button></div>
+      <div class="field"><label>Block Mac gestures while on a device</label><button class="sw on" data-t></button></div></div>`;
+  $("#shortcutsPage").querySelectorAll("[data-t]").forEach(b => b.onclick = () => b.classList.toggle("on"));
+  $("#generalPage").innerHTML = `
+    <div class="h2">Resource use</div>
+    <div class="stat"><div><b>14.2 MB</b><span>Memory at launch</span></div><div><b>0.0%</b><span>CPU while idle</span></div><div><b>1.7%</b><span>CPU while controlling</span></div><div><b>25 ms</b><span>Pointer to radio, p50</span></div></div>
+    <p class="note" style="margin-top:10px">oneCursor sleeps until there's input to send. Close this window and its memory is given back; oneCursor stays in the menu bar.</p>
+    <div class="h2">Permissions</div>
+    <div class="group list">
+      <div class="field"><label>Bluetooth<span class="sub">Appear as a keyboard and mouse</span></label><span class="check">Allowed</span></div>
+      <div class="field"><label>Accessibility<span class="sub">Move the pointer between screens</span></label><span class="check">Allowed</span></div>
+      <div class="field"><label>Input Monitoring<span class="sub">Forward keys and clicks</span></label><span class="check">Allowed</span></div></div>
+    <div class="h2">Startup</div>
+    <div class="group list">
+      <div class="field"><label>Open at login</label><button class="sw on" data-l></button></div>
+      <div class="field"><label>Show this window at launch</label><button class="sw" data-l></button></div></div>`;
+  $("#generalPage").querySelectorAll("[data-l]").forEach(b => b.onclick = () => b.classList.toggle("on"));
+}
+const PAGES = {
+  arrange:["Arrange","Put each device where it really sits. The pointer crosses where they touch."],
+  devices:["Devices","Everything paired with this Mac."],
+  feedback:["Feedback","What you see, hear and feel when the pointer crosses."],
+  shortcuts:["Shortcuts","Move between screens without an edge."],
+  general:["General","Permissions, startup and resource use."],
+};
+function go(page){
+  if (S.placing) stopPlacing();
+  S.page = page;
+  document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.page===page));
+  document.querySelectorAll(".page").forEach(p => p.classList.toggle("on", p.dataset.page===page));
+  $("#title").textContent = PAGES[page][0]; $("#subtitle").textContent = PAGES[page][1];
+  $("#headActions").style.display = page==="arrange" ? "flex" : "none";
+  if (page==="arrange"){ S.view = null; render(); }
+}
+document.querySelectorAll("#nav button").forEach(b => b.onclick = () => go(b.dataset.page));
+$("#bUndo").onclick = undo;
+$("#bIdentify").onclick = () => { stage.classList.add("identify"); setTimeout(() => stage.classList.remove("identify"), 1600); };
+$("#bPair").onclick = () => go("devices");
+$("#bCancelPlace").onclick = stopPlacing;
+addEventListener("keydown", e => {
+  const typing = document.activeElement && ["INPUT","SELECT"].includes(document.activeElement.tagName) && document.activeElement.type !== "range";
+  if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="z"){ e.preventDefault(); undo(); return; }
+  if (e.key==="Escape"){ if (S.placing) stopPlacing(); else if (S.active){ S.active = null; updateLive(); render(); renderInspector(); } return; }
+  if ((e.key==="Backspace"||e.key==="Delete") && S.sel.type==="dev" && !typing){ const d = byId(S.sel.id); if (d && d.place){ pushHist(); unplace(d, true); S.view = null; render(); renderInspector(); } }
+});
+new ResizeObserver(() => { if (S.page==="arrange" && !S.drag){ S.view = null; render(); } }).observe(stage);
+
+go("arrange");
+renderInspector(); renderPages(); updateLive();
+</script>
+</body>
+</html>
