@@ -20,6 +20,8 @@
 
 ---
 
+**Website:** https://mahendra-shah.github.io/oneCursor/ · **Download:** [latest release](https://github.com/mahendra-shah/oneCursor/releases/latest)
+
 ## Overview
 
 oneCursor makes your Mac look like a standard **Bluetooth LE keyboard, mouse and media remote** (HID over GATT). Phones and tablets already support those, so the other device needs no app, no account and no network connection. You pair it once from that device's own Bluetooth settings.
