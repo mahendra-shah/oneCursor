@@ -405,7 +405,7 @@ footer .brand{color:var(--text)}
       <button role="tab" aria-selected="false">Shortcuts</button>
       <button role="tab" aria-selected="false">General</button>
     </div>
-    <div class="shot" role="tabpanel"><img id="shot" src="img/overview.png" width="2400" height="1431" alt=""></div>
+    <div class="shot" role="tabpanel"><img id="shot" src="img/overview.png" width="2400" height="1500" alt=""></div>
     <p class="caption" id="caption" aria-live="polite"></p>
   </div>
 </section>
@@ -508,13 +508,13 @@ footer .brand{color:var(--text)}
 // ───── Screenshot tabs ─────
 (() => {
   const shots = [
-    ["overview.png", "A real desk: a work laptop on the left, an iPad and an iPhone sharing the right edge, an Android tablet chained beside the iPad and an Android phone below.", "The Arrange page: the Mac's display with a laptop on the left, iPad and iPhone on the right, an Android tablet beside the iPad and an Android phone below."],
-    ["arrange.png", "Select a device to set its edge, how much of the edge it covers, its type and pointer speed. “Control now” jumps straight to it.", "The Arrange page with the work laptop selected and its settings in the inspector."],
+    ["overview.png", "A real desk: a work laptop on the left, an iPad and an iPhone sharing the right edge, an Android tablet chained beside the iPad, a test phone below and an offline iPad on top. Give any device your own name and symbol so it stands out.", "The Arrange page: the Mac's display with a laptop on the left, iPad and iPhone on the right, an Android tablet beside the iPad and an Android phone below."],
+    ["arrange.png", "Select a device to give it a name and symbol, hide it from the view, or set its edge, type and pointer speed. “Control now” jumps straight to it.", "The Arrange page with the work laptop selected and its settings in the inspector."],
     ["drag.png", "Drag a device and it snaps to the nearest edge. The outline shows where it will land; drop it where another device sits and the two share that edge.", "Dragging the work laptop to the bottom edge, with an outline where it will land."],
-    ["devices.png", "Everything paired, whether it's connected, and its shortcut. Pairing takes three steps on the device itself.", "The Devices page listing five connected devices and three pairing steps."],
+    ["devices.png", "Everything paired, whether it's connected, its shortcut, and Rename… for your own name and symbol. Pairing takes three steps on the device itself.", "The Devices page listing five connected devices and three pairing steps."],
     ["feedback.png", "Pick how a crossing looks, in which colour and how big, plus an optional sound and trackpad tick.", "The Feedback page with five crossing animation styles."],
     ["shortcuts.png", "Jump to any device without an edge, and a failsafe that always brings the pointer home.", "The Shortcuts page with key combinations."],
-    ["general.png", "Live resource use, the permissions macOS has granted, and how oneCursor starts.", "The General page with resource use, permissions and startup settings."],
+    ["general.png", "Live resource use, the permissions macOS has granted, how oneCursor starts, and whether offline devices show in Arrange.", "The General page with resource use, permissions and startup settings."],
   ];
   const img = document.getElementById("shot"), cap = document.getElementById("caption");
   const tabs = [...document.querySelectorAll("#tabs button")];

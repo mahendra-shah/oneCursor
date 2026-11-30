@@ -133,7 +133,9 @@ impl StatusMenu {
 
     /// The menu-bar icon: the oneCursor mark in the given state.
     pub fn set_status(&self, state: crate::logo::Status, tooltip: &str) {
-        let Some(button) = self.item.button(self.mtm) else { return };
+        let Some(button) = self.item.button(self.mtm) else {
+            return;
+        };
         button.setImage(Some(&crate::logo::status_image(state)));
         button.setToolTip(Some(&ns(tooltip)));
     }
@@ -256,4 +258,13 @@ pub fn ask(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[&str]) 
 
 pub fn info(mtm: MainThreadMarker, title: &str, message: &str) {
     ask(mtm, title, message, &["OK"]);
+}
+
+// ───────────── Emoji ─────────────
+
+/// Open the system's Emoji & Symbols viewer; what's picked is typed into the focused field.
+pub fn character_palette(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: standard NSApplication action; a nil sender is allowed.
+    let _: () = unsafe { msg_send![&*app, orderFrontCharacterPalette: None::<&AnyObject>] };
 }

@@ -754,6 +754,19 @@ impl Animator {
         self.kick();
     }
 
+    /// Just the seam flash at `at`: a crossing that was refused (no particles).
+    pub fn flash(&self, look: Look, at: Point, display: Rect, side: Side) {
+        self.place(side, display);
+        let y = Self::along(side, display, at);
+        {
+            let edges = self.edges.borrow();
+            let Some(w) = &edges[side_index(side)] else { return };
+            w.view.ivars().state.borrow_mut().flashes.push(SeamFlash::new(y, look.intensity * 0.6, look.rgb));
+        }
+        self.show(side);
+        self.kick();
+    }
+
     /// Seam glow as the pointer nears a device edge: `Some((pointer, display, side,
     /// proximity 0..=1))`, or `None` to clear it everywhere.
     pub fn proximity(&self, near: Option<(Point, Rect, Side, f64)>, rgb: [f64; 3]) {

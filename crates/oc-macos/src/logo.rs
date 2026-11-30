@@ -171,6 +171,8 @@ pub enum Status {
     /// The pointer is on a device.
     Controlling,
     Paused,
+    /// Crossing refused for now (another app has secure input on): a pause mark.
+    Held,
 }
 
 /// The menu-bar icon: the split pointer as an 18-pt template image (macOS tints it).
@@ -188,8 +190,18 @@ pub fn status_image(state: Status) -> Retained<NSImage> {
                 Status::Controlling => (true, false),
                 // Nothing crosses: the whole pointer in outline.
                 Status::Paused => (true, true),
+                Status::Held => (false, false),
             };
             pointer(a, Ink::Template { hollow_near, hollow_far });
+            if state == Status::Held {
+                // Two short bars beside the pointer's tail (24-unit grid, y down).
+                let k = a.size.width / 24.0;
+                for x in [17.6, 20.6] {
+                    let bar = nsrect(a.origin.x + x * k, a.origin.y + 15.8 * k, 1.9 * k, 6.4 * k);
+                    rgb(0x000000, 1.0).setFill();
+                    rounded(bar, 0.5 * k).fill();
+                }
+            }
         });
         if let Some(rep) = rep {
             rep.setSize(NSSize::new(pt, pt));

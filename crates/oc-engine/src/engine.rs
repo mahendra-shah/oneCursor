@@ -89,6 +89,9 @@ pub enum Command {
     /// local cursor stays hidden; HID now routes to `to`. Everything held on `from`
     /// was released by the commands just before this one.
     SwitchRemote { from: TargetId, to: TargetId },
+    /// A crossing to `target` was refused because the engine is on hold (secure
+    /// input); the cursor stays on this Mac at `at`.
+    Held { target: TargetId, at: Point },
     Keyboard(KeyboardReport),
     /// Scaled relative motion in HID counts (scheduler packs/coalesces).
     Motion { dx: i32, dy: i32 },
@@ -296,6 +299,8 @@ pub struct Engine {
     fling: f64,
     fling_ms: f64,
     last_exit_ms: f64,
+    /// Crossings are refused (secure input is on).
+    hold: bool,
     /// Fraction along the attach side where the active target was entered.
     entry_along: f64,
     /// Which side of the active absolute target the push accumulator is filling.
@@ -337,6 +342,7 @@ impl Engine {
             fling: 0.0,
             fling_ms: 0.0,
             last_exit_ms: f64::NEG_INFINITY,
+            hold: false,
             entry_along: 0.5,
             push_side: None,
             ctrl_tap_armed: false,
@@ -409,6 +415,15 @@ impl Engine {
     /// Sleep, screen lock, secure input, shutdown: always return to LOCAL safely.
     pub fn suspend(&mut self, now: f64, out: &mut Vec<Command>) {
         self.exit(now, ExitReason::Suspended, out);
+    }
+
+    /// Refuse every crossing while `on` (secure input), returning first if remote.
+    /// A refused crossing emits `Command::Held` instead of `EnterRemote`.
+    pub fn set_hold(&mut self, now: f64, on: bool, out: &mut Vec<Command>) {
+        self.hold = on;
+        if on {
+            self.suspend(now, out);
+        }
     }
 
     /// Toggle as if the hotkey were pressed (used by UI / CLI).
@@ -709,6 +724,12 @@ impl Engine {
         let Some(t) = self.at() else {
             self.park = pos;
             if let Some((slot, park)) = self.local_push(now, dx, dy, pos) {
+                if self.hold {
+                    // Re-arm only after the cooldown, so a held push reports once per shove.
+                    self.last_exit_ms = now;
+                    out.push(Command::Held { target: self.targets[slot].t.id, at: pos });
+                    return Verdict::Pass;
+                }
                 self.enter(slot, park, EnterReason::Edge, out);
                 return Verdict::Swallow;
             }
@@ -1057,6 +1078,10 @@ impl Engine {
             return;
         }
         let t = self.targets[slot].t;
+        if self.hold {
+            out.push(Command::Held { target: t.id, at: park });
+            return;
+        }
         self.active = Some(slot);
         self.last_target = Some(t.id);
         self.park = park;
@@ -1195,6 +1220,37 @@ mod tests {
         push_edge(&mut e, 10.0, &mut out);
         assert!(e.is_remote());
         assert!(matches!(out[0], Command::EnterRemote { via: EnterReason::Edge, target: 1, .. }));
+    }
+
+    #[test]
+    fn hold_refuses_crossing_and_reports_it() {
+        let mut e = engine();
+        let mut out = vec![];
+        e.set_hold(0.0, true, &mut out);
+        push_edge(&mut e, 10.0, &mut out);
+        assert!(!e.is_remote());
+        assert!(out.iter().any(|c| matches!(c, Command::Held { target: 1, .. })));
+        assert!(!out.iter().any(|c| matches!(c, Command::EnterRemote { .. })));
+        out.clear();
+        e.toggle(20.0, MID, &mut out);
+        assert!(!e.is_remote(), "the hotkey is refused too");
+        assert!(matches!(out[..], [Command::Held { target: 1, .. }]));
+
+        e.set_hold(5_000.0, false, &mut out);
+        out.clear();
+        push_edge(&mut e, 10_000.0, &mut out);
+        assert!(e.is_remote());
+    }
+
+    #[test]
+    fn hold_returns_from_remote() {
+        let mut e = engine();
+        let mut out = vec![];
+        push_edge(&mut e, 10.0, &mut out);
+        assert!(e.is_remote());
+        e.set_hold(100.0, true, &mut out);
+        assert!(!e.is_remote());
+        assert!(matches!(out.last(), Some(Command::ExitRemote { reason: ExitReason::Suspended, .. })));
     }
 
     #[test]

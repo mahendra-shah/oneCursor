@@ -13,6 +13,7 @@ mod ffi;
 pub mod fx;
 pub mod login;
 pub mod logo;
+pub mod notice;
 pub(crate) mod paint;
 pub mod paired;
 pub mod peripheral;

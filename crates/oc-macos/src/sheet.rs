@@ -13,10 +13,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
-use objc2_app_kit::{NSBezierPath, NSEvent, NSMenu, NSMenuItem, NSScrollView, NSView};
-use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_app_kit::{
+    NSBezierPath, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextFieldDelegate, NSView,
+};
+use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 
 use crate::paint::*;
 
@@ -78,6 +80,20 @@ pub enum Ctl {
     Swatches { colors: Vec<u32>, selected: usize, tag: u32 },
     Slider { steps: usize, value: usize, label: String, tag: u32 },
     Text(String),
+    /// An editable text box (a real text field over the drawn box). Every change is
+    /// sent as it's typed, through `SheetView::on_text`.
+    Input {
+        text: String,
+        placeholder: String,
+        tag: u32,
+        width: f64,
+    },
+    /// A row of emoji to pick from with one click (`selected`: highlighted one, if any).
+    Emoji {
+        items: Vec<String>,
+        selected: usize,
+        tag: u32,
+    },
 }
 
 // ───────────── Metrics ─────────────
@@ -107,6 +123,11 @@ fn wrap(s: &str, f: &Font, w: f64) -> Vec<String> {
     lines
 }
 
+/// Width of a `Block::Buttons` row holding `ctls` (to right-align it).
+pub fn row_width(ctls: &[Ctl]) -> f64 {
+    ctls.iter().map(ctl_w).sum::<f64>() + 8.0 * ctls.len().saturating_sub(1) as f64
+}
+
 fn ctl_w(c: &Ctl) -> f64 {
     match c {
         Ctl::Switch { .. } => 38.0,
@@ -118,6 +139,8 @@ fn ctl_w(c: &Ctl) -> f64 {
         Ctl::Swatches { colors, .. } => colors.len() as f64 * 32.0 - 10.0,
         Ctl::Slider { .. } => 116.0 + 8.0 + 36.0,
         Ctl::Text(t) => text_w(t, &sans(12.0, false)),
+        Ctl::Input { width, .. } => *width,
+        Ctl::Emoji { items, .. } => items.len() as f64 * 28.0 - 4.0,
     }
 }
 
@@ -129,8 +152,19 @@ fn key_w(k: &str) -> f64 {
 
 enum HitKind {
     Value(f64),
-    Select { items: Vec<String>, selected: usize },
-    Slider { track: NSRect, steps: usize },
+    /// Where a text field goes (it takes its own clicks).
+    Input {
+        text: String,
+        placeholder: String,
+    },
+    Select {
+        items: Vec<String>,
+        selected: usize,
+    },
+    Slider {
+        track: NSRect,
+        steps: usize,
+    },
 }
 
 struct Hit {
@@ -142,6 +176,16 @@ struct Hit {
 // ───────────── View ─────────────
 
 type SendFn = Rc<dyn Fn(u32, f64)>;
+type TextFn = Rc<dyn Fn(u32, String)>;
+
+/// One text field's place and contents, as last put on screen.
+#[derive(PartialEq, Clone)]
+struct Slot {
+    tag: u32,
+    r: [i64; 4],
+    text: String,
+    placeholder: String,
+}
 
 pub struct SheetIvars {
     blocks: RefCell<Vec<Block>>,
@@ -153,7 +197,40 @@ pub struct SheetIvars {
     /// Index of the hit being pressed (buttons show it), and of a slider being dragged.
     press: Cell<Option<usize>>,
     slider: Cell<Option<(usize, usize)>>,
+    /// Real text fields over the `Ctl::Input` boxes, and what they were last set to.
+    fields: RefCell<Vec<Retained<NSTextField>>>,
+    slots: RefCell<Vec<Slot>>,
+    on_text: RefCell<Option<TextFn>>,
+    relay: RefCell<Option<Retained<TextRelay>>>,
 }
+
+pub struct RelayIvars {
+    on_text: TextFn,
+}
+
+define_class!(
+    // SAFETY: NSObject subclass acting as the text fields' delegate; no Drop impl.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OCSheetTextRelay"]
+    #[ivars = RelayIvars]
+    struct TextRelay;
+
+    unsafe impl NSObjectProtocol for TextRelay {}
+
+    unsafe impl NSControlTextEditingDelegate for TextRelay {
+        /// Every keystroke (and every emoji from the system viewer): send the text.
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_did_change(&self, n: &NSNotification) {
+            let Some(field) = n.object().and_then(|o| o.downcast::<NSTextField>().ok()) else {
+                return;
+            };
+            (self.ivars().on_text)(field.tag() as u32, field.stringValue().to_string());
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for TextRelay {}
+);
 
 define_class!(
     // SAFETY: NSView subclass overriding drawing and mouse handling; no Drop impl.
@@ -179,7 +256,70 @@ define_class!(
             let w = self.bounds().size.width;
             fill(self.bounds(), 0x151515, 1.0);
             let hits = self.lay(w, true);
+            // Text fields follow the boxes drawn for them; move them after drawing.
+            let slots: Vec<Slot> = hits
+                .iter()
+                .filter_map(|h| match &h.kind {
+                    HitKind::Input { text, placeholder } => Some(Slot {
+                        tag: h.tag,
+                        r: [h.r.origin.x, h.r.origin.y, h.r.size.width, h.r.size.height].map(|v| v.round() as i64),
+                        text: text.clone(),
+                        placeholder: placeholder.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect();
             *self.ivars().hits.borrow_mut() = hits;
+            if *self.ivars().slots.borrow() != slots {
+                *self.ivars().slots.borrow_mut() = slots;
+                // SAFETY: performSelector on self with a selector this class implements.
+                let _: () = unsafe { msg_send![self, performSelector: sel!(syncInputs), withObject: None::<&AnyObject>, afterDelay: 0.0f64] };
+            }
+        }
+
+        /// Put a real text field over each drawn input box (reusing the ones there),
+        /// without touching the text of a field that's being typed in.
+        #[unsafe(method(syncInputs))]
+        fn sync_inputs(&self) {
+            let slots = self.ivars().slots.borrow().clone();
+            let mut fields = self.ivars().fields.borrow_mut();
+            while fields.len() > slots.len() {
+                if let Some(f) = fields.pop() {
+                    f.removeFromSuperview();
+                }
+            }
+            let relay = self.relay();
+            for (i, s) in slots.iter().enumerate() {
+                if i == fields.len() {
+                    let f = NSTextField::new(self.mtm());
+                    f.setBezeled(false);
+                    f.setBordered(false);
+                    f.setDrawsBackground(false);
+                    f.setFont(Some(&NSFont::systemFontOfSize(12.5)));
+                    f.setTextColor(Some(&rgb(TEXT, 1.0)));
+                    if let Some(cell) = f.cell() {
+                        // SAFETY: standard NSCell setters.
+                        let _: () = unsafe { msg_send![&*cell, setScrollable: true] };
+                        let _: () = unsafe { msg_send![&*cell, setWraps: false] };
+                    }
+                    if let Some(r) = &relay {
+                        // SAFETY: the field holds its delegate weakly; the relay is kept in
+                        // this view's ivars for as long as the view (and its fields) exist.
+                        unsafe { f.setDelegate(Some(ProtocolObject::from_ref(&**r))) };
+                    }
+                    self.addSubview(&f);
+                    fields.push(f);
+                }
+                let f = &fields[i];
+                let [x, y, w, h] = s.r.map(|v| v as f64);
+                f.setFrame(nsrect(x + 7.0, y + (h - 17.0) / 2.0, w - 14.0, 17.0));
+                f.setTag(s.tag as isize);
+                f.setPlaceholderString(Some(&ns(&s.placeholder)));
+                let editing = f.currentEditor().is_some();
+                if !editing && f.stringValue().to_string() != s.text {
+                    f.setStringValue(&ns(&s.text));
+                }
+            }
         }
 
         #[unsafe(method(mouseDown:))]
@@ -194,6 +334,7 @@ define_class!(
                     HitKind::Select { items, selected } => (h.tag, Some((items.clone(), *selected, h.r)), None),
                     HitKind::Slider { track, steps } => (h.tag, None, Some((*track, *steps))),
                     HitKind::Value(_) => (h.tag, None, None),
+                    HitKind::Input { .. } => return,
                 }
             };
             if let Some((items, selected, r)) = select {
@@ -268,6 +409,10 @@ impl SheetView {
             max_w,
             press: Cell::new(None),
             slider: Cell::new(None),
+            fields: RefCell::new(Vec::new()),
+            slots: RefCell::new(Vec::new()),
+            on_text: RefCell::new(None),
+            relay: RefCell::new(None),
         });
         let sheet: Retained<SheetView> = unsafe { msg_send![super(this), initWithFrame: nsrect(0.0, 0.0, 300.0, 300.0)] };
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), nsrect(0.0, 0.0, 300.0, 300.0));
@@ -276,6 +421,39 @@ impl SheetView {
         scroll.setDrawsBackground(false);
         scroll.setDocumentView(Some(&sheet));
         (scroll, sheet)
+    }
+
+    /// Where typed text goes: `(tag, text)` on every change.
+    pub fn on_text(&self, f: impl Fn(u32, String) + 'static) {
+        *self.ivars().on_text.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Draw now and put the text fields in place straight away (normally they follow
+    /// a moment after drawing); for pictures of the window.
+    pub fn sync_now(&self) {
+        self.displayIfNeeded();
+        // SAFETY: this class implements syncInputs.
+        let _: () = unsafe { msg_send![self, syncInputs] };
+    }
+
+    /// Put the keyboard focus in the text field with `tag`, if it's on screen.
+    pub fn focus_input(&self, tag: u32) -> bool {
+        let fields = self.ivars().fields.borrow();
+        let Some(f) = fields.iter().find(|f| f.tag() as u32 == tag) else {
+            return false;
+        };
+        self.window().is_some_and(|w| w.makeFirstResponder(Some(f)))
+    }
+
+    fn relay(&self) -> Option<Retained<TextRelay>> {
+        if self.ivars().relay.borrow().is_none() {
+            let f = self.ivars().on_text.borrow().clone()?;
+            let r = TextRelay::alloc(self.mtm()).set_ivars(RelayIvars { on_text: f });
+            // SAFETY: NSObject's init on a freshly allocated subclass instance.
+            let r: Retained<TextRelay> = unsafe { msg_send![super(r), init] };
+            *self.ivars().relay.borrow_mut() = Some(r);
+        }
+        self.ivars().relay.borrow().clone()
     }
 
     fn send(&self, tag: u32, v: f64) {
@@ -321,13 +499,15 @@ impl SheetView {
         let blocks = self.ivars().blocks.borrow();
         let (px, py) = self.ivars().pad;
         let cw = (w - 2.0 * px).min(self.ivars().max_w);
+        // A wide pane centres the column instead of leaving the space on one side.
+        let x0 = px + ((w - 2.0 * px - cw) / 2.0).max(0.0);
         let press = self.ivars().press.get();
         let mut hits = Vec::new();
         let mut y = py;
         for (i, b) in blocks.iter().enumerate() {
             let h = block_h(b, cw, i == 0);
             if draw {
-                paint_block(b, px, y, cw, i == 0, &mut hits, press);
+                paint_block(b, x0, y, cw, i == 0, &mut hits, press);
             }
             y += h;
         }
@@ -344,18 +524,13 @@ fn block_h(b: &Block, w: f64, first: bool) -> f64 {
             let rows = items.len().div_ceil(stat_cols(items.len(), w));
             rows as f64 * (74.0 + GAP) - GAP
         }
-        Block::Group(fields) => fields.iter().map(field_h).sum::<f64>(),
-        Block::Steps(items) => {
-            let cols = items.len().clamp(1, 3);
-            let cw = (w - GAP * (cols - 1) as f64) / cols as f64;
-            let body = items.iter().map(|(_, t)| wrap(t, &sans(12.0, false), cw - 28.0).len()).max().unwrap_or(1);
-            64.0 + body as f64 * 17.0
-        }
+        Block::Group(fields) => fields.iter().map(|f| row(f, w).h).sum::<f64>(),
+        Block::Steps(items) => step_rows(items, w).iter().map(|r| r.1).sum::<f64>() + GAP * (step_rows(items, w).len().saturating_sub(1)) as f64,
         Block::Cards { items, .. } => {
             let cols = card_cols(w, items.len());
             items.len().div_ceil(cols) as f64 * (172.0 + GAP) - GAP
         }
-        Block::Buttons(_) => 14.0 + 28.0,
+        Block::Buttons(_) => 14.0 + 28.0 + 6.0,
     }
 }
 
@@ -373,8 +548,59 @@ fn card_cols(w: f64, n: usize) -> usize {
     cols
 }
 
-fn field_h(f: &Field) -> f64 {
-    if f.sub.is_some() { 52.0 } else { 42.0 }
+/// How a grouped row fits its width: label (and note) beside the controls, or, when
+/// the controls leave too little room, the controls on a line of their own below.
+struct Row {
+    h: f64,
+    stacked: bool,
+    /// Left edge of the label, relative to the row; width the label and note may use.
+    lx: f64,
+    lw: f64,
+    /// The note, wrapped to `lw` (at most three lines).
+    sub: Vec<String>,
+}
+
+const ROW_CTL_H: f64 = 34.0;
+
+fn row(f: &Field, w: f64) -> Row {
+    let lx = 12.0 + if f.dot.is_some() { 16.0 } else { 0.0 };
+    let tw: f64 = f.trailing.iter().map(|c| ctl_w(c) + 10.0).sum();
+    let side = w - lx - tw - 16.0;
+    // Enough room for the label beside the controls: its own width, up to 150 pt.
+    let need = text_w(&f.label, &sans(12.5, false)).min(150.0) + 8.0;
+    let stacked = !f.trailing.is_empty() && side < need;
+    let lw = if stacked { w - lx - 12.0 } else { side.max(60.0) };
+    let mut sub = f.sub.as_ref().map(|s| wrap(s, &sans(11.0, false), lw)).unwrap_or_default();
+    if sub.len() > 3 {
+        sub.truncate(3);
+        if let Some(last) = sub.last_mut() {
+            last.push('…');
+        }
+    }
+    let text_h = 17.0 + 15.0 * sub.len() as f64;
+    let h = if stacked { 10.0 + text_h + ROW_CTL_H + 6.0 } else { (18.0 + text_h).max(42.0) };
+    Row { h, stacked, lx, lw, sub }
+}
+
+/// Steps side by side when there's room (about 180 pt each), otherwise one per row.
+/// Returns, per row, the steps in it and its height.
+fn step_rows(items: &[(String, String)], w: f64) -> Vec<(Vec<usize>, f64)> {
+    let cols = if w >= 3.0 * 180.0 + 2.0 * GAP {
+        items.len().clamp(1, 3)
+    } else if w >= 2.0 * 180.0 + GAP {
+        2.min(items.len().max(1))
+    } else {
+        1
+    };
+    let cw = (w - GAP * (cols - 1) as f64) / cols as f64;
+    (0..items.len())
+        .collect::<Vec<_>>()
+        .chunks(cols)
+        .map(|c| {
+            let body = c.iter().map(|i| wrap(&items[*i].1, &sans(12.0, false), cw - 28.0).len()).max().unwrap_or(1);
+            (c.to_vec(), 64.0 + body as f64 * 17.0)
+        })
+        .collect()
 }
 
 fn panel(r: NSRect) {
@@ -416,57 +642,66 @@ fn paint_block(b: &Block, x: f64, y: f64, w: f64, first: bool, hits: &mut Vec<Hi
             }
         }
         Block::Group(fields) => {
-            let h: f64 = fields.iter().map(field_h).sum();
+            let rows: Vec<Row> = fields.iter().map(|f| row(f, w)).collect();
+            let h: f64 = rows.iter().map(|r| r.h).sum();
             panel(nsrect(x, y, w, h));
             let mut fy = y;
-            for (i, f) in fields.iter().enumerate() {
-                let fh = field_h(f);
+            for (i, (f, r)) in fields.iter().zip(&rows).enumerate() {
                 if i > 0 {
                     fill(nsrect(x + 1.0, fy, w - 2.0, 1.0), LINE, 1.0);
                 }
-                let mut lx = x + 12.0;
+                let lx = x + r.lx;
+                // Text sits centred in the row, or at the top when the controls go below it.
+                let text_h = 17.0 + 15.0 * r.sub.len() as f64;
+                let ty = if r.stacked { fy + 10.0 } else { fy + (r.h - text_h) / 2.0 };
                 if let Some(c) = f.dot {
-                    fill_path(&rounded(nsrect(lx, fy + fh / 2.0 - 4.0, 8.0, 8.0), 2.0), c, 1.0);
-                    lx += 16.0;
+                    fill_path(&rounded(nsrect(x + 12.0, ty + 5.0, 8.0, 8.0), 2.0), c, 1.0);
                 }
-                let tw: f64 = f.trailing.iter().map(|c| ctl_w(c) + 10.0).sum();
-                let lw = (w - (lx - x) - tw - 16.0).max(60.0);
-                match &f.sub {
-                    Some(sub) => {
-                        text(&f.label, lx, fy + 9.0, &sans(12.5, false), TEXT, 1.0, lw);
-                        text(sub, lx, fy + 27.0, &sans(11.0, false), LABEL, 1.0, lw);
+                text(&f.label, lx, ty, &sans(12.5, false), TEXT, 1.0, r.lw);
+                for (j, l) in r.sub.iter().enumerate() {
+                    text(l, lx, ty + 18.0 + j as f64 * 15.0, &sans(11.0, false), LABEL, 1.0, r.lw + 4.0);
+                }
+                // Controls: right-aligned beside the text, or on their own line below it.
+                let cy = if r.stacked { fy + r.h - 6.0 - ROW_CTL_H / 2.0 } else { fy + r.h / 2.0 };
+                if r.stacked {
+                    let mut cx = lx;
+                    for c in &f.trailing {
+                        paint_ctl(c, cx, cy, hits, press);
+                        cx += ctl_w(c) + 10.0;
                     }
-                    None => {
-                        text(&f.label, lx, fy + 12.0, &sans(12.5, false), TEXT, 1.0, lw);
+                } else {
+                    let mut rx = x + w - 12.0;
+                    for c in f.trailing.iter().rev() {
+                        rx -= ctl_w(c);
+                        paint_ctl(c, rx, cy, hits, press);
+                        rx -= 10.0;
                     }
                 }
-                let mut rx = x + w - 12.0;
-                for c in f.trailing.iter().rev() {
-                    let cw = ctl_w(c);
-                    rx -= cw;
-                    paint_ctl(c, rx, fy + fh / 2.0, hits, press);
-                    rx -= 10.0;
-                }
-                fy += fh;
+                fy += r.h;
             }
         }
         Block::Steps(items) => {
-            let cols = items.len().clamp(1, 3);
+            let rows = step_rows(items, w);
+            let cols = rows.first().map_or(1, |r| r.0.len());
             let cw = (w - GAP * (cols - 1) as f64) / cols as f64;
-            let h = block_h(b, w, first);
-            for (i, (t, body)) in items.iter().enumerate() {
-                let cx = x + i as f64 * (cw + GAP);
-                panel(nsrect(cx, y, cw, h));
-                let o = NSBezierPath::bezierPathWithOvalInRect(nsrect(cx + 14.0, y + 14.0, 22.0, 22.0));
-                fill_path(&o, TEXT, 1.0);
-                let n = format!("{}", i + 1);
-                let f = sans(11.0, true);
-                text(&n, cx + 25.0 - text_w(&n, &f) / 2.0, y + 17.0, &f, 0x151515, 1.0, 20.0);
-                text(t, cx + 14.0, y + 42.0, &sans(12.5, true), TEXT, 1.0, cw - 28.0);
-                let f = sans(12.0, false);
-                for (j, l) in wrap(body, &f, cw - 28.0).iter().enumerate() {
-                    text(l, cx + 14.0, y + 60.0 + j as f64 * 17.0, &f, MUTED, 1.0, cw - 24.0);
+            let mut ry = y;
+            for (idx, h) in rows {
+                for (k, i) in idx.iter().enumerate() {
+                    let (i, (t, body)) = (*i, &items[*i]);
+                    let (cx, y) = (x + k as f64 * (cw + GAP), ry);
+                    panel(nsrect(cx, y, cw, h));
+                    let o = NSBezierPath::bezierPathWithOvalInRect(nsrect(cx + 14.0, y + 14.0, 22.0, 22.0));
+                    fill_path(&o, TEXT, 1.0);
+                    let n = format!("{}", i + 1);
+                    let f = sans(11.0, true);
+                    text(&n, cx + 25.0 - text_w(&n, &f) / 2.0, y + 17.0, &f, 0x151515, 1.0, 20.0);
+                    text(t, cx + 14.0, y + 42.0, &sans(12.5, true), TEXT, 1.0, cw - 28.0);
+                    let f = sans(12.0, false);
+                    for (j, l) in wrap(body, &f, cw - 28.0).iter().enumerate() {
+                        text(l, cx + 14.0, y + 60.0 + j as f64 * 17.0, &f, MUTED, 1.0, cw - 24.0);
+                    }
                 }
+                ry += h + GAP;
             }
         }
         Block::Cards { items, selected, tag, color } => {
@@ -646,6 +881,25 @@ fn paint_ctl(c: &Ctl, x: f64, cy: f64, hits: &mut Vec<Hit>, press: Option<usize>
                 text(it, sx + 10.0, cy - 7.5, &f, if on { AMBER } else { MUTED }, 1.0, iw);
                 hits.push(Hit { r, tag: *tag, kind: HitKind::Value(i as f64) });
                 sx += iw;
+            }
+        }
+        Ctl::Input { text, placeholder, tag, width } => {
+            let r = nsrect(x, cy - 12.0, *width, 24.0);
+            let p = rounded(r, 5.0);
+            fill_path(&p, CTL, 1.0);
+            stroke_path(&p, CTL_LINE, 1.0, 1.0);
+            hits.push(Hit { r, tag: *tag, kind: HitKind::Input { text: text.clone(), placeholder: placeholder.clone() } });
+        }
+        Ctl::Emoji { items, selected, tag } => {
+            for (i, e) in items.iter().enumerate() {
+                let r = nsrect(x + i as f64 * 28.0, cy - 12.0, 24.0, 24.0);
+                let p = rounded(r, 6.0);
+                let on = i == *selected;
+                fill_path(&p, if on { 0x2e2614 } else { CTL }, 1.0);
+                stroke_path(&p, if on { AMBER } else { CTL_LINE }, 1.0, if on { 1.5 } else { 1.0 });
+                let f = sans(14.0, false);
+                text(e, r.origin.x + (24.0 - text_w(e, &f)) / 2.0, r.origin.y + 3.0, &f, TEXT, 1.0, 24.0);
+                hits.push(Hit { r, tag: *tag, kind: HitKind::Value(i as f64) });
             }
         }
         Ctl::Swatches { colors, selected, tag } => {

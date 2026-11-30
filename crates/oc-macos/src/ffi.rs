@@ -240,6 +240,14 @@ unsafe extern "C" {
     pub fn IsSecureEventInputEnabled() -> u8;
 }
 
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    pub fn IORegistryGetRootEntry(main_port: u32) -> u32;
+    /// A +1 CF object, or null.
+    pub fn IORegistryEntryCreateCFProperty(entry: u32, key: CFStringRef, alloc: *const c_void, options: u32) -> CFTypeRef;
+    pub fn IOObjectRelease(object: u32) -> i32;
+}
+
 // AppKit is needed at runtime for NSEvent (media-key decoding).
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}

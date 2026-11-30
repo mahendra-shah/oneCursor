@@ -26,7 +26,7 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use oc_engine::{Rect, Side};
 
-use crate::sheet::{Block, Ctl, Look, SheetView};
+use crate::sheet::{Block, Ctl, SheetView};
 use crate::paint::*;
 
 // ───────────── Model ─────────────
@@ -57,6 +57,8 @@ pub struct Tile {
     /// "iPhone", "Android tablet", …
     pub kind: String,
     pub shape: Shape,
+    /// The user's symbol or emoji for this device, drawn above its name.
+    pub symbol: Option<String>,
     pub landscape: bool,
     pub edge: Side,
     /// Fractions of the anchor's edge this device covers.
@@ -120,6 +122,10 @@ pub struct Model {
     pub inspector: Vec<Block>,
     /// The current page when it is not Arrange.
     pub page_blocks: Vec<Block>,
+    /// Controls at the right of the Arrange header (a row of `Ctl`s, sent as `Form`).
+    pub header: Vec<Ctl>,
+    /// Devices left out of the canvas (hidden, or offline while offline ones are hidden).
+    pub hidden: usize,
     pub meter: Meter,
 }
 
@@ -130,6 +136,8 @@ pub enum Event {
     Page(Page),
     /// A control on a page or in the inspector: `(tag, value)` as in `sheet`.
     Form(u32, f64),
+    /// Text typed into an input on a page or in the inspector, on every change.
+    Text(u32, String),
     /// The window was closed; the app may drop it to free its memory.
     Closed,
 }
@@ -152,7 +160,9 @@ struct Display {
 
 fn screens(mtm: MainThreadMarker) -> Vec<Display> {
     let list = NSScreen::screens(mtm);
-    let Some(first) = list.firstObject() else { return Vec::new() };
+    let Some(first) = list.firstObject() else {
+        return Vec::new();
+    };
     let h0 = first.frame().size.height;
     list.iter()
         .enumerate()
@@ -310,12 +320,11 @@ struct Cand {
 }
 
 /// The best place for tile `id` whose dragged centre is at `c`: the nearest edge of
-/// the desktop or of a chainable device, keeping the tile's span size (whole, half
-/// or third). Dropping a whole-edge device on an occupied edge takes half of it.
-fn snap(desk: Rect, tiles: &[Tile], placed: &HashMap<u32, Placed>, id: u32, c: (f64, f64), gap: f64) -> Option<Cand> {
+/// the desktop or of a chainable device, covering `width` of it (whole, half or
+/// third). Dropping a whole-edge device on an occupied edge takes half of it.
+fn snap(desk: Rect, tiles: &[Tile], placed: &HashMap<u32, Placed>, id: u32, c: (f64, f64), width: f64, gap: f64) -> Option<Cand> {
     let me = tiles.iter().find(|t| t.id == id)?;
     let size = natural(me);
-    let width = me.span.1 - me.span.0;
     let mut anchors: Vec<(Option<u32>, Rect, Option<Side>)> = vec![(None, desk, None)];
     for t in tiles {
         if t.chainable
@@ -356,6 +365,59 @@ fn snap(desk: Rect, tiles: &[Tile], placed: &HashMap<u32, Placed>, id: u32, c: (
     best.map(|(_, c)| c)
 }
 
+/// Shaking a device while dragging it: three quick back-and-forth reversals on
+/// either axis within `WINDOW` seconds.
+#[derive(Default)]
+struct Shake {
+    /// Per axis: direction of travel (-1, 0, 1) and distance moved against it so far.
+    dir: [f64; 2],
+    against: [f64; 2],
+    reversals: Vec<f64>,
+    fired_at: Option<f64>,
+}
+
+impl Shake {
+    const WINDOW: f64 = 0.7;
+    /// Distance (points) of travel the other way that counts as a reversal.
+    const MIN_TRAVEL: f64 = 6.0;
+    const COOLDOWN: f64 = 0.8;
+
+    /// Feed one mouse movement (`d` in view points) at time `t` (seconds); true
+    /// when this movement completes a shake.
+    fn feed(&mut self, t: f64, d: (f64, f64)) -> bool {
+        for (axis, v) in [d.0, d.1].into_iter().enumerate() {
+            if v == 0.0 {
+                continue;
+            }
+            let sign = v.signum();
+            if self.dir[axis] == 0.0 || sign == self.dir[axis] {
+                self.dir[axis] = sign;
+                self.against[axis] = 0.0;
+                continue;
+            }
+            self.against[axis] += v.abs();
+            if self.against[axis] >= Self::MIN_TRAVEL {
+                self.dir[axis] = sign;
+                self.against[axis] = 0.0;
+                self.reversals.push(t);
+            }
+        }
+        self.reversals.retain(|&r| t - r <= Self::WINDOW);
+        let cooled = self.fired_at.is_none_or(|f| t - f >= Self::COOLDOWN);
+        if self.reversals.len() >= 3 && cooled {
+            self.reversals.clear();
+            self.fired_at = Some(t);
+            return true;
+        }
+        false
+    }
+}
+
+/// What a shake switches a dragged device's coverage to: whole edge ↔ half.
+fn shaken(width: f64) -> f64 {
+    if width > 0.9 { 0.5 } else { 1.0 }
+}
+
 // ───────────── Canvas ─────────────
 
 const RULER: f64 = 20.0;
@@ -388,6 +450,19 @@ struct Drag {
     size: (f64, f64),
     mouse: (f64, f64),
     cand: Option<Cand>,
+    /// How much of an edge the device will cover (shaking switches whole ↔ half).
+    width: f64,
+    shake: Shake,
+    /// Last mouse position in view points (for shake detection).
+    last: NSPoint,
+}
+
+impl Drag {
+    /// Start dragging tile `id`, keeping the share of its edge it covers now.
+    fn new(tiles: &[Tile], id: u32, grab: (f64, f64), size: (f64, f64), mouse: (f64, f64), at: NSPoint) -> Self {
+        let width = tiles.iter().find(|t| t.id == id).map_or(1.0, |t| t.span.1 - t.span.0);
+        Self { id, grab, size, mouse, cand: None, width, shake: Shake::default(), last: at }
+    }
 }
 
 #[derive(Default)]
@@ -400,6 +475,8 @@ struct CanvasState {
     drag: Option<Drag>,
     /// The view transform is frozen while dragging so the stage does not jump.
     frozen: Option<Xf>,
+    /// Devices not drawn (for the status bar).
+    hidden: usize,
 }
 
 impl CanvasState {
@@ -520,11 +597,23 @@ define_class!(
                 let Some(r) = st.placed().get(&id).map(|pl| pl.rect) else { return };
                 st.frozen = Some(xf);
                 let start = xf.world(at);
-                st.drag = Some(Drag { id, grab: (start.0 - r.x, start.1 - r.y), size: (r.w, r.h), mouse: w, cand: None });
+                st.drag = Some(Drag::new(&st.tiles, id, (start.0 - r.x, start.1 - r.y), (r.w, r.h), w, at));
             }
             let started = st.drag.as_ref().is_some_and(|d| d.cand.is_none() && d.mouse == w);
+            let shook = st.drag.as_mut().is_some_and(|d| {
+                let moved = (p.x - d.last.x, p.y - d.last.y);
+                d.last = p;
+                let shook = d.shake.feed(e.timestamp(), moved);
+                if shook {
+                    d.width = shaken(d.width);
+                }
+                shook
+            });
             drop(st);
-            self.drag_update(w, started);
+            if shook {
+                crate::feedback::haptic();
+            }
+            self.drag_update(w, started || shook);
         }
 
         #[unsafe(method(mouseUp:))]
@@ -759,10 +848,12 @@ impl CanvasView {
             let mut st = self.ivars().st.borrow_mut();
             st.hover = Some(w);
             let (desk, gap) = (st.desk(), st.gap());
-            let Some((id, grab, size)) = st.drag.as_ref().map(|d| (d.id, d.grab, d.size)) else { return };
+            let Some((id, grab, size, width)) = st.drag.as_ref().map(|d| (d.id, d.grab, d.size, d.width)) else {
+                return;
+            };
             let centre = (w.0 - grab.0 + size.0 / 2.0, w.1 - grab.1 + size.1 / 2.0);
             let placed = layout(desk, &st.tiles, None, gap);
-            let found = snap(desk, &st.tiles, &placed, id, centre, gap);
+            let found = snap(desk, &st.tiles, &placed, id, centre, width, gap);
             let d = st.drag.as_mut().expect("dragging");
             d.mouse = w;
             let key = |c: &Option<Cand>| c.map(|c| (c.parent, c.side, c.span));
@@ -779,7 +870,9 @@ impl CanvasView {
 
     /// Start, move or end the dragged view.
     fn sync_ghost(&self, start: bool) {
-        let Some(g) = self.ivars().ghost.borrow().clone() else { return };
+        let Some(g) = self.ivars().ghost.borrow().clone() else {
+            return;
+        };
         match self.ghost_frame() {
             Some(f) if start => {
                 g.setFrame(f);
@@ -813,11 +906,12 @@ impl CanvasView {
         nsrect(RULER, RULER, (b.size.width - RULER).max(1.0), (b.size.height - RULER - STATUS).max(1.0))
     }
 
-    fn set(&self, displays: Vec<Display>, tiles: Vec<Tile>, selected: Option<u32>) {
+    fn set(&self, displays: Vec<Display>, tiles: Vec<Tile>, selected: Option<u32>, hidden: usize) {
         let mut st = self.ivars().st.borrow_mut();
         if st.drag.is_some() {
             return; // never yank a tile out from under the pointer
         }
+        st.hidden = hidden;
         st.displays = displays;
         st.tiles = tiles;
         st.selected = selected;
@@ -951,7 +1045,8 @@ fn status(width: f64, st: &CanvasState, xf: &Xf) {
         (nd, plural(nd, "display", "displays")),
         (nt, plural(nt, "device", "devices")),
         (nc, "connected"),
-    ] } {
+        (st.hidden, "hidden"),
+    ].into_iter().filter(|(n, l)| *n > 0 || *l != "hidden").collect::<Vec<_>>() } {
         x += text(&value.to_string(), x, ty, &sb, TEXT, 1.0, 400.0) + 4.0;
         x += text(label, x, ty, &sf, MUTED, 1.0, 400.0) + 16.0;
     }
@@ -964,7 +1059,7 @@ fn status(width: f64, st: &CanvasState, xf: &Xf) {
     if let Some(d) = &st.drag {
         let label = match &d.cand {
             None => "No spot here".to_string(),
-            Some(c) => format!("Drop on: {}", place_words(&st.tiles, c.parent, c.side, c.span)),
+            Some(c) => format!("Drop on: {}  ·  shake for {}", place_words(&st.tiles, c.parent, c.side, c.span), if d.width > 0.9 { "half" } else { "whole edge" }),
         };
         text(&label, x, ty, &sb, AMBER, 1.0, room);
     } else if let Some(t) = st.selected.and_then(|id| st.tiles.iter().find(|t| t.id == id)) {
@@ -1109,17 +1204,46 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
     text(&format!("D{n}"), r.origin.x + 8.0, r.origin.y + 6.0, &mono(10.0, true), c, alpha, 40.0);
     let cx = r.origin.x + r.size.width / 2.0;
     let cy = r.origin.y + r.size.height / 2.0;
-    let mw = r.size.width - 10.0;
-    // Name, then kind (unless the name already says it), then state; never below 10 pt.
-    let show_kind = !t.kind.eq_ignore_ascii_case(&t.name);
-    let top = if show_kind { cy - 22.0 } else { cy - 15.0 };
-    text_centered(&t.name, cx, top, &sans(12.0, true), TEXT, alpha, mw);
-    if show_kind {
-        text_centered(&t.kind, cx, top + 17.0, &sans(10.5, false), MUTED, alpha, mw);
-    }
+    let mw = r.size.width - 6.0;
+    // Symbol, name, kind (unless the name already says it or the tile is narrow), state.
+    // Never below 10 pt: on a narrow tile the name shrinks first, then lines drop out.
+    let nf = [sans(12.0, true), sans(11.0, true), sans(10.0, true)].into_iter().find(|f| text_w(&t.name, f) <= mw).unwrap_or(sans(10.0, true));
+    let show_kind = !t.kind.eq_ignore_ascii_case(&t.name) && text_w(&t.kind, &sans(10.5, false)) <= mw;
     let state = if t.active { "Live" } else if t.connected { "Connected" } else { "Offline" };
-    let sf = if text_w(state, &sans(10.5, true)) <= mw { sans(10.5, true) } else { sans(10.0, true) };
-    text_centered(state, cx, top + if show_kind { 32.0 } else { 17.0 }, &sf, if t.connected { OK } else { MUTED }, alpha, mw);
+    let sf = [sans(10.5, true), sans(10.0, true)].into_iter().find(|f| text_w(state, f) <= mw);
+    let mut sym = t.symbol.as_deref().filter(|_| short > 44.0);
+    let sym_size = (short * 0.2).clamp(16.0, 30.0);
+    // Height below the D-number tag; on a short tile drop the symbol, then the kind,
+    // then the state, so nothing runs into the tag.
+    let avail = r.size.height - 24.0;
+    let (mut show_kind, mut sf) = (show_kind, sf);
+    let need = |sym: bool, kind: bool, state: bool| {
+        (if sym { sym_size + 8.0 } else { 0.0 }) + 15.0 * (1 + usize::from(kind) + usize::from(state)) as f64 + 2.0
+    };
+    if need(sym.is_some(), show_kind, sf.is_some()) > avail {
+        sym = None;
+    }
+    if need(false, show_kind, sf.is_some()) > avail {
+        show_kind = false;
+    }
+    if need(false, false, sf.is_some()) > avail {
+        sf = None;
+    }
+    let block = need(sym.is_some(), show_kind, sf.is_some());
+    let cy = (r.origin.y + 18.0 + avail / 2.0).max(cy);
+    let top = cy - block / 2.0 + sym.map_or(0.0, |_| sym_size + 8.0);
+    if let Some(s) = sym {
+        text_centered(s, cx, top - sym_size - 8.0, &sans(sym_size, false), TEXT, alpha, mw);
+    }
+    text_centered(&t.name, cx, top, &nf, TEXT, alpha, mw);
+    let mut y = top + 17.0;
+    if show_kind {
+        text_centered(&t.kind, cx, y, &sans(10.5, false), MUTED, alpha, mw);
+        y += 15.0;
+    }
+    if let Some(sf) = sf {
+        text_centered(state, cx, y, &sf, if t.connected { OK } else { MUTED }, alpha, mw);
+    }
     let led = NSBezierPath::bezierPathWithOvalInRect(nsrect(r.origin.x + r.size.width - 13.0, r.origin.y + r.size.height - 13.0, 6.0, 6.0));
     fill_path(&led, if t.connected { OK } else { FAINT }, alpha);
     fill(nsrect(cx - 9.0, full.origin.y + full.size.height + 6.0, 18.0, 3.0), c, alpha);
@@ -1198,6 +1322,9 @@ pub struct SideIvars {
     page: Cell<Page>,
     meter: RefCell<Meter>,
     emit: RefCell<Option<Emit>>,
+    /// Icons only (narrow window); the page names then show as tooltips.
+    compact: Cell<bool>,
+    tips: RefCell<Vec<Retained<objc2_foundation::NSString>>>,
 }
 
 const NAV_TOP: f64 = 104.0;
@@ -1247,20 +1374,50 @@ define_class!(
 
 impl SidebarView {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(SideIvars { page: Cell::new(Page::Arrange), meter: RefCell::default(), emit: RefCell::new(None) });
+        let this = Self::alloc(mtm).set_ivars(SideIvars {
+            page: Cell::new(Page::Arrange),
+            meter: RefCell::default(),
+            emit: RefCell::new(None),
+            compact: Cell::new(false),
+            tips: RefCell::new(Vec::new()),
+        });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: nsrect(0.0, 0.0, SIDEBAR, 600.0)] };
         this
     }
 
+    /// Icons only, or icons with names. In icon mode each page's name is a tooltip.
+    fn set_compact(&self, compact: bool) {
+        if self.ivars().compact.replace(compact) == compact {
+            return;
+        }
+        self.removeAllToolTips();
+        let mut tips = self.ivars().tips.borrow_mut();
+        tips.clear();
+        if compact {
+            for (i, p) in Page::ALL.iter().enumerate() {
+                let tip = ns(p.title());
+                // SAFETY: an NSString owner is shown as the tooltip text; it's kept alive in `tips`.
+                unsafe {
+                    self.addToolTipRect_owner_userData(nsrect(8.0, NAV_TOP + i as f64 * NAV_H, SIDEBAR_COMPACT - 16.0, NAV_H - 4.0), &tip, std::ptr::null_mut());
+                }
+                tips.push(tip);
+            }
+        }
+        self.setNeedsDisplay(true);
+    }
+
     fn draw(&self) {
         let b = self.bounds();
+        let compact = self.ivars().compact.get();
         fill(b, 0x111111, 1.0);
         fill(nsrect(b.size.width - 1.0, 0.0, 1.0, b.size.height), LINE, 1.0);
 
         // Brand: the app icon itself, so the window and the Dock always match.
         crate::logo::icon(nsrect(11.0, 40.0, 42.0, 42.0));
-        text("oneCursor", 56.0, 46.0, &Font { kern: 0.4, ..sans(13.0, true) }, TEXT, 1.0, 140.0);
-        text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 56.0, 64.0, &sans(11.0, false), MUTED, 1.0, 140.0);
+        if !compact {
+            text("oneCursor", 56.0, 46.0, &Font { kern: 0.4, ..sans(13.0, true) }, TEXT, 1.0, 140.0);
+            text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 56.0, 64.0, &sans(11.0, false), MUTED, 1.0, 140.0);
+        }
 
         let page = self.ivars().page.get();
         for (i, p) in Page::ALL.iter().enumerate() {
@@ -1271,11 +1428,25 @@ impl SidebarView {
                 fill(nsrect(10.0, y + 6.0, 2.0, NAV_H - 16.0), AMBER, 1.0);
             }
             nav_icon(*p, 22.0, y + 8.0, if on { AMBER } else { MUTED });
-            text(p.title(), 47.0, y + 8.0, &sans(13.0, true), if on { TEXT } else { TEXT2 }, 1.0, 140.0);
+            if !compact {
+                text(p.title(), 47.0, y + 8.0, &sans(13.0, true), if on { TEXT } else { TEXT2 }, 1.0, 140.0);
+            }
         }
 
-        // Live meter.
+        // Live meter (icon mode: Bluetooth dot and the number connected).
         let mt = self.ivars().meter.borrow();
+        if compact {
+            let r = nsrect(10.0, b.size.height - 58.0, b.size.width - 20.0, 44.0);
+            let frame = rounded(r, 6.0);
+            fill_path(&frame, 0x171717, 1.0);
+            stroke_path(&frame, 0x262626, 1.0, 1.0);
+            let dot = NSBezierPath::bezierPathWithOvalInRect(nsrect(r.origin.x + r.size.width / 2.0 - 3.0, r.origin.y + 9.0, 6.0, 6.0));
+            fill_path(&dot, if mt.bluetooth { OK } else { 0xff6a4d }, 1.0);
+            let n = mt.connected.to_string();
+            let f = mono(11.0, true);
+            text(&n, r.origin.x + (r.size.width - text_w(&n, &f)) / 2.0, r.origin.y + 21.0, &f, TEXT, 1.0, 40.0);
+            return;
+        }
         let h = 98.0;
         let r = nsrect(12.0, b.size.height - h - 14.0, b.size.width - 24.0, h);
         let frame = rounded(r, 6.0);
@@ -1457,6 +1628,13 @@ define_class!(
 );
 
 const SIDEBAR: f64 = 220.0;
+/// Below this window width the sidebar shows icons only and the inspector narrows,
+/// so the Arrange canvas keeps room on small screens.
+const COMPACT_BELOW: f64 = 1180.0;
+const SIDEBAR_COMPACT: f64 = 64.0;
+const INSPECTOR_COMPACT: f64 = 290.0;
+/// Widest the Devices, Feedback, Shortcuts and General pages' column gets.
+const PAGE_W: f64 = 860.0;
 const HEADER: f64 = 74.0;
 const INSPECTOR: f64 = 310.0;
 
@@ -1471,6 +1649,8 @@ pub struct ArrangeWindow {
     page_view: Retained<NSScrollView>,
     page_sheet: Retained<SheetView>,
     header_action: Retained<SheetView>,
+    /// Width of the header's control row, for right-aligning it.
+    header_w: Rc<Cell<f64>>,
     title: Retained<NSTextField>,
     subtitle: Retained<NSTextField>,
     _delegate: Retained<WinDelegate>,
@@ -1497,7 +1677,7 @@ impl ArrangeWindow {
         window.setTitle(&ns("oneCursor"));
         window.setTitlebarAppearsTransparent(true);
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        window.setMinSize(NSSize::new(1060.0, 660.0));
+        window.setMinSize(NSSize::new(960.0, 620.0));
         // sRGB, 8 bits per channel: on XDR displays AppKit otherwise backs every view
         // with 16-bit float pixels — twice the memory, no visible gain in this design.
         window.setColorSpace(Some(&objc2_app_kit::NSColorSpace::sRGBColorSpace()));
@@ -1518,11 +1698,14 @@ impl ArrangeWindow {
 
         let form = |emit: Emit| move |t: u32, v: f64| emit(Event::Form(t, v));
         let (insp_scroll, inspector_sheet) = SheetView::new(mtm, (20.0, 20.0), 270.0, form(emit.clone()));
-        let (page_view, page_sheet) = SheetView::new(mtm, (30.0, 26.0), 860.0, form(emit.clone()));
-        let e2 = emit.clone();
-        let (_, header_action) = SheetView::new(mtm, (0.0, 0.0), 400.0, move |_, _| e2(Event::Page(Page::Devices)));
+        let (page_view, page_sheet) = SheetView::new(mtm, (30.0, 26.0), PAGE_W, form(emit.clone()));
+        for sheet in [&inspector_sheet, &page_sheet] {
+            let e = emit.clone();
+            sheet.on_text(move |t, s| e(Event::Text(t, s)));
+        }
+        let (_, header_action) = SheetView::new(mtm, (0.0, 0.0), 400.0, form(emit.clone()));
         header_action.removeFromSuperview();
-        header_action.set(vec![Block::Buttons(vec![Ctl::Button { title: "Pair a device".into(), tag: 0, look: Look::Normal }])]);
+        let header_w = Rc::new(Cell::new(0.0));
         inspector.addSubview(&insp_scroll);
 
         let title = NSTextField::labelWithString(&ns("Arrange"), mtm);
@@ -1549,29 +1732,35 @@ impl ArrangeWindow {
                 page_view.clone(),
                 page_sheet.clone(),
             );
-            let (tt, st, ha) = (title.clone(), subtitle.clone(), header_action.clone());
+            let (tt, st, ha, hw) = (title.clone(), subtitle.clone(), header_action.clone(), header_w.clone());
             *root.ivars().on_resize.borrow_mut() = Some(Box::new(move |s: NSSize| {
                 let (w, h) = (s.width, s.height);
-                let main_w = w - SIDEBAR;
-                sb.setFrame(nsrect(0.0, 0.0, SIDEBAR, h));
-                hd.setFrame(nsrect(SIDEBAR, 0.0, main_w, HEADER));
-                let bw = text_w("Pair a device", &sans(12.5, true)) + 24.0;
+                let compact = w < COMPACT_BELOW;
+                let (side, insp_w) = if compact { (SIDEBAR_COMPACT, INSPECTOR_COMPACT) } else { (SIDEBAR, INSPECTOR) };
+                let main_w = w - side;
+                sb.set_compact(compact);
+                sb.setFrame(nsrect(0.0, 0.0, side, h));
+                hd.setFrame(nsrect(side, 0.0, main_w, HEADER));
+                let bw = hw.get();
                 ha.setFrame(nsrect(main_w - 28.0 - bw, 10.0, bw, 44.0));
-                tt.setFrame(nsrect(30.0, 18.0, main_w - 200.0, 22.0));
-                st.setFrame(nsrect(30.0, 42.0, main_w - 200.0, 18.0));
+                // On the pages the column is centred when there's room; the title lines up with it.
+                let tx = if ha.isHidden() { 30.0 + ((main_w - 60.0 - PAGE_W) / 2.0).max(0.0) } else { 30.0 };
+                let tw = main_w - tx - 30.0 - if ha.isHidden() { 0.0 } else { bw + 20.0 };
+                tt.setFrame(nsrect(tx, 18.0, tw, 22.0));
+                st.setFrame(nsrect(tx, 42.0, tw, 18.0));
                 // Hidden views shrink to a point, so their drawing buffers are released.
-                let tiny = nsrect(SIDEBAR, HEADER, 1.0, 1.0);
+                let tiny = nsrect(side, HEADER, 1.0, 1.0);
                 if cv.isHidden() {
                     cv.setFrame(tiny);
                     insp.setFrame(tiny);
                     isc.setFrame(nsrect(0.0, 0.0, 1.0, 1.0));
                 } else {
-                    cv.setFrame(nsrect(SIDEBAR, HEADER, main_w - INSPECTOR, h - HEADER));
-                    insp.setFrame(nsrect(w - INSPECTOR, HEADER, INSPECTOR, h - HEADER));
-                    isc.setFrame(nsrect(1.0, 0.0, INSPECTOR - 1.0, h - HEADER));
+                    cv.setFrame(nsrect(side, HEADER, main_w - insp_w, h - HEADER));
+                    insp.setFrame(nsrect(w - insp_w, HEADER, insp_w, h - HEADER));
+                    isc.setFrame(nsrect(1.0, 0.0, insp_w - 1.0, h - HEADER));
                 }
                 isv.relayout();
-                pv.setFrame(if pv.isHidden() { tiny } else { nsrect(SIDEBAR, HEADER, main_w, h - HEADER) });
+                pv.setFrame(if pv.isHidden() { tiny } else { nsrect(side, HEADER, main_w, h - HEADER) });
                 psv.relayout();
             }));
         }
@@ -1600,6 +1789,7 @@ impl ArrangeWindow {
             page_view,
             page_sheet,
             header_action,
+            header_w,
             title,
             subtitle,
             _delegate: delegate,
@@ -1663,11 +1853,13 @@ impl ArrangeWindow {
         let started = {
             let mut st = self.canvas.ivars().st.borrow_mut();
             let xf = st.xf(stage);
-            let Some(r) = st.placed().get(&id).map(|p| p.rect) else { return };
+            let Some(r) = st.placed().get(&id).map(|p| p.rect) else {
+                return;
+            };
             let start = st.drag.is_none();
             if start {
                 st.frozen = Some(xf);
-                st.drag = Some(Drag { id, grab: (r.w / 2.0, r.h / 2.0), size: (r.w, r.h), mouse, cand: None });
+                st.drag = Some(Drag::new(&st.tiles, id, (r.w / 2.0, r.h / 2.0), (r.w, r.h), mouse, NSPoint::new(0.0, 0.0)));
             }
             start
         };
@@ -1774,18 +1966,24 @@ impl ArrangeWindow {
     /// its centre sits at world point (x, y).
     #[doc(hidden)]
     pub fn debug_snapshot(&self, path: &str, drag: Option<(u32, f64, f64)>) -> bool {
+        self.inspector_sheet.sync_now();
+        self.page_sheet.sync_now();
         if let Some((id, x, y)) = drag {
             let stage = self.canvas.stage();
             {
                 let mut st = self.canvas.ivars().st.borrow_mut();
                 let xf = st.xf(stage);
-                let Some(r) = st.placed().get(&id).map(|p| p.rect) else { return false };
+                let Some(r) = st.placed().get(&id).map(|p| p.rect) else {
+                    return false;
+                };
                 st.frozen = Some(xf);
-                st.drag = Some(Drag { id, grab: (r.w / 2.0, r.h / 2.0), size: (r.w, r.h), mouse: (x, y), cand: None });
+                st.drag = Some(Drag::new(&st.tiles, id, (r.w / 2.0, r.h / 2.0), (r.w, r.h), (x, y), NSPoint::new(0.0, 0.0)));
             }
             self.canvas.drag_update((x, y), true);
         }
-        let Some(view) = self.window.contentView() else { return false };
+        let Some(view) = self.window.contentView() else {
+            return false;
+        };
         let b = view.bounds();
         let ok = objc2::rc::autoreleasepool(|_| match view.bitmapImageRepForCachingDisplayInRect(b) {
             Some(rep) => {
@@ -1807,6 +2005,26 @@ impl ArrangeWindow {
         ok
     }
 
+    /// Development aid: type `s` into whatever has the keyboard focus, through the
+    /// window's field editor (as real typing does).
+    pub fn debug_type(&self, s: &str) {
+        if let Some(r) = self.window.firstResponder() {
+            // SAFETY: the first responder of a focused text field is its field editor
+            // (an NSTextView), which implements insertText:.
+            let _: () = unsafe { msg_send![&*r, insertText: &*ns(s)] };
+        }
+    }
+
+    /// Development aid: set the window's content size (for screenshots at a given size).
+    pub fn debug_resize(&self, w: f64, h: f64) {
+        self.window.setContentSize(NSSize::new(w, h));
+    }
+
+    /// Put the keyboard focus in the inspector's text field with `tag`.
+    pub fn focus_input(&self, tag: u32) -> bool {
+        self.inspector_sheet.focus_input(tag)
+    }
+
     /// Redraw everything from `m`.
     pub fn update(&self, m: Model) {
         self.sidebar.ivars().page.set(m.page);
@@ -1815,6 +2033,10 @@ impl ArrangeWindow {
         self.subtitle.setStringValue(&ns(m.page.subtitle()));
 
         let arrange = m.page == Page::Arrange;
+        if arrange {
+            self.header_w.set(crate::sheet::row_width(&m.header) + 2.0);
+            self.header_action.set(vec![Block::Buttons(m.header)]);
+        }
         self.canvas.setHidden(!arrange);
         self.inspector.setHidden(!arrange);
         self.header_action.setHidden(!arrange);
@@ -1832,7 +2054,7 @@ impl ArrangeWindow {
             f(size);
         }
         if arrange {
-            self.canvas.set(screens(self.mtm), m.tiles, m.selected);
+            self.canvas.set(screens(self.mtm), m.tiles, m.selected, m.hidden);
         }
     }
 
@@ -1902,6 +2124,7 @@ mod tests {
             name: format!("D{id}"),
             kind: "iPhone".into(),
             shape: Shape::Phone,
+            symbol: None,
             landscape: false,
             edge,
             span,
@@ -1940,11 +2163,11 @@ mod tests {
         let tiles = [t(1, Side::Right, (0.0, 1.0), None), t(2, Side::Left, (0.0, 1.0), None)];
         let placed = layout(DESK, &tiles, None, 60.0);
         // Above the desktop: the top edge, whole.
-        let c = snap(DESK, &tiles, &placed, 2, (DESK.w / 2.0, -500.0), 60.0).unwrap();
+        let c = snap(DESK, &tiles, &placed, 2, (DESK.w / 2.0, -500.0), 1.0, 60.0).unwrap();
         assert_eq!((c.parent, c.side, c.span), (None, Side::Top, (0.0, 1.0)));
         // Low on the right, near the Mac's edge: the right edge is taken, so its bottom half.
         let r1 = placed[&1].rect;
-        let c = snap(DESK, &tiles, &placed, 2, (r1.x + r1.w / 2.0, DESK.h * 0.85), 60.0).unwrap();
+        let c = snap(DESK, &tiles, &placed, 2, (r1.x + r1.w / 2.0, DESK.h * 0.85), 1.0, 60.0).unwrap();
         assert!(c.parent == Some(1) || (c.parent, c.side, c.span) == (None, Side::Right, (0.5, 1.0)));
     }
 
@@ -1954,10 +2177,57 @@ mod tests {
         let placed = layout(DESK, &tiles, None, 60.0);
         let (r1, r2) = (placed[&1].rect, placed[&2].rect);
         // Device 1 dragged beyond its own chained device: it can't sit beside it.
-        let c = snap(DESK, &tiles, &placed, 1, (r2.x + r2.w + 300.0, r1.y + r1.h / 2.0), 60.0).unwrap();
+        let c = snap(DESK, &tiles, &placed, 1, (r2.x + r2.w + 300.0, r1.y + r1.h / 2.0), 1.0, 60.0).unwrap();
         assert!(c.parent != Some(2) && c.parent != Some(1));
         // Device 2 dropped between the Mac and device 1: device 1's left side is not offered.
-        let c = snap(DESK, &tiles, &placed, 2, (r1.x - 10.0, r1.y + r1.h / 2.0), 60.0).unwrap();
+        let c = snap(DESK, &tiles, &placed, 2, (r1.x - 10.0, r1.y + r1.h / 2.0), 1.0, 60.0).unwrap();
         assert!(!(c.parent == Some(1) && c.side == Side::Left));
+    }
+
+    /// Mouse moves of `step` points along x, flipping direction every `every` moves.
+    fn wiggle(sh: &mut Shake, t0: f64, dt: f64, step: f64, every: usize, n: usize) -> Vec<f64> {
+        let mut fired = vec![];
+        for i in 0..n {
+            let dir = if (i / every).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let t = t0 + i as f64 * dt;
+            if sh.feed(t, (dir * step, 0.0)) {
+                fired.push(t);
+            }
+        }
+        fired
+    }
+
+    #[test]
+    fn quick_back_and_forth_is_a_shake() {
+        let mut sh = Shake::default();
+        // 10 pt per 16 ms frame, reversing every 3 frames: a brisk shake.
+        let fired = wiggle(&mut sh, 0.0, 0.016, 10.0, 3, 20);
+        assert_eq!(fired.len(), 1, "one toggle per shake: {fired:?}");
+        assert!(fired[0] < 0.25);
+    }
+
+    #[test]
+    fn slow_repositioning_is_not_a_shake() {
+        let mut sh = Shake::default();
+        // Reversing every 30 frames at 16 ms: about one reversal every half second.
+        assert!(wiggle(&mut sh, 0.0, 0.016, 10.0, 30, 200).is_empty());
+        // Tiny jitter (2 pt) never adds up to a reversal.
+        let mut sh = Shake::default();
+        assert!(wiggle(&mut sh, 0.0, 0.016, 2.0, 1, 200).is_empty());
+    }
+
+    #[test]
+    fn a_long_shake_toggles_again_only_after_the_cooldown() {
+        let mut sh = Shake::default();
+        let fired = wiggle(&mut sh, 0.0, 0.016, 10.0, 3, 120);
+        assert!(fired.len() >= 2);
+        assert!(fired.windows(2).all(|w| w[1] - w[0] >= Shake::COOLDOWN));
+    }
+
+    #[test]
+    fn shake_switches_whole_and_half() {
+        assert_eq!(shaken(1.0), 0.5);
+        assert_eq!(shaken(0.5), 1.0);
+        assert_eq!(shaken(1.0 / 3.0), 1.0);
     }
 }

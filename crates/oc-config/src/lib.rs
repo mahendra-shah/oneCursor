@@ -159,6 +159,16 @@ pub struct Device {
     /// The device's Bluetooth address in the Mac's paired list, once identified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    /// A symbol or emoji the user picked to tell devices apart at a glance ("💼").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// Left out of the Arrange view (it still works as usual).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Device {
@@ -196,6 +206,21 @@ impl Device {
     pub fn is_ios(&self) -> bool {
         matches!(self.kind, DeviceKind::Iphone | DeviceKind::Ipad)
     }
+
+    /// The name as lists and menus show it: with the user's symbol in front, if any.
+    pub fn label(&self) -> String {
+        match &self.symbol {
+            Some(s) => format!("{s} {}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// A symbol as typed or picked: trimmed, the first word only, at most 8 characters
+/// (enough for any emoji, including flags and joined sequences). Empty = none.
+pub fn clean_symbol(s: &str) -> Option<String> {
+    let first = s.split_whitespace().next()?;
+    Some(first.chars().take(8).collect())
 }
 
 /// Crossing animation style.
@@ -298,6 +323,9 @@ pub struct Settings {
     /// Open the oneCursor window when the app is launched by hand (never at login).
     #[serde(default = "yes")]
     pub show_window: bool,
+    /// Show devices that aren't connected in the Arrange view.
+    #[serde(default = "yes")]
+    pub show_offline: bool,
     #[serde(default)]
     pub devices: Vec<Device>,
 }
@@ -308,7 +336,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { feedback: Feedback::default(), paused: false, show_window: true, devices: Vec::new() }
+        Settings { feedback: Feedback::default(), paused: false, show_window: true, show_offline: true, devices: Vec::new() }
     }
 }
 
@@ -390,8 +418,22 @@ impl Settings {
             span: whole(),
             parent: None,
             address: None,
+            symbol: None,
+            hidden: false,
         });
         id
+    }
+
+    /// The user's own name and symbol for a device. An empty name keeps the current one;
+    /// an empty symbol removes it.
+    pub fn rename(&mut self, id: TargetId, name: &str, symbol: &str) {
+        if let Some(d) = self.by_id_mut(id) {
+            let name = name.trim();
+            if !name.is_empty() {
+                d.name = name.chars().take(40).collect();
+            }
+            d.symbol = clean_symbol(symbol);
+        }
     }
 
     /// Assign an edge. A device already there whose span overlaps this one's takes
@@ -616,6 +658,34 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_sets_name_and_symbol_and_survives_a_round_trip() {
+        let mut s = Settings::default();
+        let id = s.register("p");
+        s.rename(id, "  Work laptop ", " 💼 extra");
+        let d = s.by_id(id).unwrap();
+        assert_eq!((d.name.as_str(), d.symbol.as_deref()), ("Work laptop", Some("💼")));
+        assert_eq!(d.label(), "💼 Work laptop");
+        // An empty name keeps the old one; an empty symbol clears it.
+        s.rename(id, "   ", "");
+        let d = s.by_id(id).unwrap();
+        assert_eq!((d.name.as_str(), d.symbol.as_deref()), ("Work laptop", None));
+        s.rename(id, "Work laptop", "👩‍💻");
+        s.by_id_mut(id).unwrap().hidden = true;
+        s.show_offline = false;
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        let d = back.by_id(id).unwrap();
+        assert_eq!(d.symbol.as_deref(), Some("👩‍💻"));
+        assert!(d.hidden && !back.show_offline);
+    }
+
+    #[test]
+    fn older_settings_files_show_everything() {
+        let s = Settings::from_toml("[[devices]]\nid = 1\npeer = \"x\"\nname = \"iPhone\"\nkind = \"iphone\"\nedge = \"right\"\n").unwrap();
+        assert!(s.show_offline);
+        assert!(!s.devices[0].hidden && s.devices[0].symbol.is_none());
+    }
 
     fn ios_pair() -> (Settings, TargetId, TargetId) {
         let mut s = Settings::default();

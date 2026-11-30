@@ -493,12 +493,24 @@ impl Delegate {
         };
         let name = NSString::from_str(&name);
         let uuids = NSArray::from_retained_slice(&[svc]);
+        // Experiment (TVs filter on it): `ONECURSOR_ADV_APPEARANCE=0x03C2` asks bluetoothd
+        // to add a GAP Appearance through its private advertisement key.
+        let appearance = std::env::var("ONECURSOR_ADV_APPEARANCE")
+            .ok()
+            .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+            .map(objc2_foundation::NSNumber::new_u16);
+        let appearance_key = NSString::from_str("kCBAdvDataAppearance");
         unsafe {
-            let keys: [&NSString; 2] = [CBAdvertisementDataLocalNameKey, CBAdvertisementDataServiceUUIDsKey];
-            let vals: [&AnyObject; 2] = [&name, &uuids];
+            let mut keys: Vec<&NSString> = vec![CBAdvertisementDataLocalNameKey, CBAdvertisementDataServiceUUIDsKey];
+            let mut vals: Vec<&AnyObject> = vec![&name, &uuids];
+            if let Some(a) = &appearance {
+                keys.push(&appearance_key);
+                vals.push(a);
+            }
             let dict = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &vals);
             manager.startAdvertising(Some(&dict));
         }
+
     }
 }
 

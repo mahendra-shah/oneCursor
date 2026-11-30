@@ -66,6 +66,7 @@ mod mac {
     use oc_hid::{KeyboardReport, Report};
     use oc_macos::cursor::{self, CursorControl};
     use oc_macos::feedback::{self, Animator, Look, Style};
+    use oc_macos::notice::Notice;
     use oc_macos::peripheral::{HidPeripheral, PeripheralConfig, PeripheralEvent, SendResult};
     use oc_macos::login::{self, LoginItem};
     use oc_macos::perms;
@@ -129,11 +130,17 @@ usage: onecursor [doctor|advertise|demo] [options]
             }
             id
         };
-        add("showcase-laptop", "Work laptop", DeviceKind::Computer, Edge::Left, [0.0, 1.0], false, None);
+        let laptop = add("showcase-laptop", "Work laptop", DeviceKind::Computer, Edge::Left, [0.0, 1.0], false, None);
         let ipad = add("showcase-ipad", "iPad Air", DeviceKind::Ipad, Edge::Right, [0.0, 0.5], true, None);
         add("showcase-iphone", "iPhone", DeviceKind::Iphone, Edge::Right, [0.5, 1.0], false, None);
-        add("showcase-tab", "Galaxy Tab", DeviceKind::AndroidTablet, Edge::Right, [0.0, 1.0], true, Some(ipad));
-        add("showcase-pixel", "Pixel", DeviceKind::Android, Edge::Bottom, [0.62, 1.0], false, None);
+        let tab = add("showcase-tab", "Galaxy Tab", DeviceKind::AndroidTablet, Edge::Right, [0.0, 1.0], true, Some(ipad));
+        let pixel = add("showcase-pixel", "Test Pixel", DeviceKind::Android, Edge::Bottom, [0.62, 1.0], false, None);
+        // Paired but switched off: shows how offline devices look, and hide.
+        add("showcase-old", "Kids' iPad", DeviceKind::Ipad, Edge::Top, [0.0, 0.5], true, None);
+        // The user's own symbols, on some devices (the iPhone keeps its plain name).
+        for (id, name, sym) in [(laptop, "Work laptop", "💼"), (ipad, "iPad Air", "🎨"), (tab, "Galaxy Tab", "🎬"), (pixel, "Test Pixel", "🧪")] {
+            s.rename(id, name, sym);
+        }
         s
     }
 
@@ -235,6 +242,22 @@ usage: onecursor [doctor|advertise|demo] [options]
     const A_ARRANGE_DEV: u32 = 40;
     /// Restart the Bluetooth service (clears connections macOS failed to drop).
     const A_RESET_BT: u32 = 41;
+    /// Show devices that aren't connected in Arrange (header switch and General).
+    const A_SHOW_OFFLINE: u32 = 42;
+    /// Show this device in Arrange (inspector switch).
+    const A_SHOW_DEV: u32 = 43;
+    /// A device's name, typed in the inspector.
+    const A_NAME: u32 = 44;
+    /// "Pair a device" in the Arrange header.
+    const A_PAIR: u32 = 45;
+    /// A device's symbol, typed in the inspector.
+    const A_SYMBOL: u32 = 46;
+    /// One of the suggested symbols, clicked (value = index in `SYMBOL_PICKS`).
+    const A_SYMBOL_PICK: u32 = 47;
+    /// "Emoji & Symbols": the system viewer, typing into the symbol field.
+    const A_EMOJI: u32 = 48;
+    /// Symbols offered with one click; any other can be typed or picked in the viewer.
+    const SYMBOL_PICKS: [&str; 9] = ["💼", "🏠", "💻", "📱", "🎨", "🎬", "🎮", "🧪", "⭐"];
     const SIZES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
     /// The seam starts glowing when the pointer is this close to a device edge.
     const PROXIMITY_PX: f64 = 110.0;
@@ -268,6 +291,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
     /// Work that must run outside the app borrow (modal alerts, quitting).
     enum Deferred {
         Info(String, String),
+        /// Open the Emoji & Symbols viewer on this device's symbol field.
+        Emoji(TargetId),
         OpenLog,
         OpenWindow(Page),
         Quit,
@@ -313,6 +338,12 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         route: Option<TargetId>,
         cursor: CursorControl,
         anim: Animator,
+        /// The message shown beside an edge when a crossing is refused.
+        notice: Notice,
+        /// Secure input is on: crossings are held. The app holding it, if known.
+        secure: Option<Option<String>>,
+        /// The held-crossing message was shown for this secure-input episode.
+        secure_noticed: bool,
         motion: VecDeque<(f64, f64)>,
         prox_on: bool,
         /// Per remote session: start time, CPU seconds at start, flush ticks at start.
@@ -431,6 +462,14 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 let _ = std::process::Command::new("open").arg(p).spawn();
             }
             Deferred::Quit => ui::quit(mtm),
+            Deferred::Emoji(id) => {
+                WINDOW.with(|w| {
+                    if let Some(win) = w.borrow().as_ref() {
+                        win.focus_input(tag(A_SYMBOL, id, 0));
+                    }
+                });
+                ui::character_palette(mtm);
+            }
         }
     }
 
@@ -480,6 +519,14 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         };
         log!("memory: before opening the window {:.1} MB", crate::bench::footprint_now_mb());
         open_window(mtm, Some(Page::Arrange));
+        // `ONECURSOR_SNAPSIZE=1280x800`: take the pictures at that window size.
+        if let Some((w, h)) = std::env::var("ONECURSOR_SNAPSIZE").ok().and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))
+        }) {
+            WINDOW.with(|win| win.borrow().as_ref().map(|win| win.debug_resize(w, h)));
+            open_window(mtm, Some(Page::Arrange));
+        }
         shot("1-arrange", None);
         if let Some(id) = first {
             with_app(|a| a.ui_selected = Some(id));
@@ -498,11 +545,43 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         shot("7-shortcuts", None);
         open_window(mtm, Some(Page::General));
         shot("8-general", None);
+        // Arrange with offline devices hidden (not saved).
+        let was = with_app(|a| std::mem::replace(&mut a.settings.show_offline, false)).unwrap_or(true);
+        open_window(mtm, Some(Page::Arrange));
+        shot("9-offline-hidden", None);
+        with_app(|a| a.settings.show_offline = was);
         open_window(mtm, Some(Page::Arrange));
         // Memory: realistic use of the window at 60 frames/s through the run loop,
         // with a settle after each phase, then after closing it.
         log!("memory: window open {:.1} MB", crate::bench::footprint_now_mb());
         probe_step(mtm, 0);
+    }
+
+    fn type_test(mtm: MainThreadMarker, dir: String) {
+        let Some(id) = with_app(|a| a.settings.devices.first().map(|d| d.id)).flatten() else { return };
+        with_app(|a| a.ui_selected = Some(id));
+        open_window(mtm, Some(Page::Arrange));
+        runloop::after(0.5, move || {
+            let typed = WINDOW.with(|w| {
+                let w = w.borrow();
+                let Some(win) = w.as_ref() else { return false };
+                if !win.focus_input(tag(A_NAME, id, 0)) {
+                    return false;
+                }
+                win.debug_type(" 2");
+                true
+            });
+            log!("type test: typed into the name field: {typed}");
+            // Then a symbol chip, as a click would.
+            on_window_event(mtm, arrange::Event::Form(tag(A_SYMBOL_PICK, id, 4), 0.0));
+            runloop::after(0.5, move || {
+                let label = with_app(|a| a.settings.by_id(id).map(|d| d.label())).flatten().unwrap_or_default();
+                log!("type test: device is now \"{label}\"");
+                let path = format!("{dir}/typed.png");
+                let ok = WINDOW.with(|w| w.borrow().as_ref().is_some_and(|win| win.debug_snapshot(&path, None)));
+                log!("type test: snapshot {path}: {ok}");
+            });
+        });
     }
 
     /// Development aid (`ONECURSOR_DRAGTEST=/dir`): drag the first device with real
@@ -706,7 +785,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
 
         /// Connected, as the window shows it (every device, in the showcase).
         fn shown_linked(&self, id: TargetId) -> bool {
-            self.showcase || self.engine.is_linked(id)
+            (self.showcase && self.settings.by_id(id).is_some_and(|d| d.peer != "showcase-old")) || self.engine.is_linked(id)
         }
 
         fn save(&self) {
@@ -759,6 +838,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             }
             if self.settings.paused {
                 set_icon(logo::Status::Paused, "oneCursor — paused");
+            } else if let Some(owner) = &self.secure {
+                set_icon(logo::Status::Held, &format!("oneCursor — on hold: {}", held_reason(owner.as_deref())));
             } else if let Some(t) = self.engine.active_target() {
                 set_icon(logo::Status::Controlling, &format!("oneCursor — controlling {}", self.name_of(t)));
             } else {
@@ -791,7 +872,10 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 PeripheralEvent::ServiceAdded { name, error: None } => log!("service added: {name} ✓"),
                 PeripheralEvent::ServiceAdded { name, error: Some(e) } => log!("service FAILED: {name}: {e}"),
                 PeripheralEvent::ServiceBuildFailed { name, reason } => log!("characteristic build FAILED: {name}: {reason}"),
-                PeripheralEvent::AdvertisingStarted { error: None } => log!("advertising as \"oneCursor\" ✓"),
+                PeripheralEvent::AdvertisingStarted { error: None } => match std::env::var("ONECURSOR_ADV_APPEARANCE") {
+                    Ok(v) => log!("advertising as \"oneCursor\" ✓ (experiment: appearance {v} requested)"),
+                    Err(_) => log!("advertising as \"oneCursor\" ✓"),
+                },
                 PeripheralEvent::AdvertisingStarted { error: Some(e) } => log!("advertising FAILED: {e}"),
                 PeripheralEvent::Subscribed { central, characteristic, max_update_len } => {
                     log!("host {} subscribed {characteristic} (max update {max_update_len} B)", short(central))
@@ -970,6 +1054,27 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                         log!("← back from {} ({reason:?})", self.name_of(target));
                         self.cross_feedback(false, restore, target);
                         self.update_icon();
+                    }
+                    Command::Held { target, at } => {
+                        let side = self.settings.by_id(target).map(|d| d.edge.side());
+                        let first = !self.secure_noticed;
+                        self.secure_noticed = true;
+                        let (look, haptic) = (self.look(), self.settings.feedback.haptic);
+                        // Not inside the event-tap callback: next run-loop turn.
+                        runloop::after(0.0, move || {
+                            let Some(side) = side else { return };
+                            let display = display_at(at);
+                            with_app(|a| a.anim.flash(look, at, display, side));
+                            if haptic {
+                                feedback::haptic();
+                            }
+                            if first {
+                                let owner = perms::secure_input_owner();
+                                let (title, body) = held_message(owner.as_ref());
+                                log!("crossing held: {title}");
+                                with_app(|a| a.notice.show(&title, &body, at, display, side, 4.0));
+                            }
+                        });
                     }
                     Command::SwitchRemote { from, to } => {
                         // Straight from one device to the next (chained placement); the Mac
@@ -1328,6 +1433,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                         DeviceKind::Computer => Shape::Laptop,
                         DeviceKind::Unknown => Shape::Unknown,
                     },
+                    symbol: d.symbol.clone(),
                     landscape: d.landscape,
                     edge: d.edge.side(),
                     span: (d.span[0], d.span[1]),
@@ -1337,7 +1443,25 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     active: active == Some(d.id),
                 })
                 .collect::<Vec<Tile>>();
-            let mut tiles = tiles;
+            // Leave out devices the user hid, and offline ones while those are hidden;
+            // a device chained beside one that's left out goes with it.
+            let total = tiles.len();
+            let mut tiles: Vec<Tile> = tiles
+                .into_iter()
+                .filter(|t| {
+                    let hidden = self.settings.by_id(t.id).is_some_and(|d| d.hidden);
+                    !hidden && (self.settings.show_offline || t.connected || t.active)
+                })
+                .collect();
+            loop {
+                let kept: BTreeSet<TargetId> = tiles.iter().map(|t| t.id).collect();
+                let before = tiles.len();
+                tiles.retain(|t| t.parent.is_none_or(|p| kept.contains(&p)));
+                if tiles.len() == before {
+                    break;
+                }
+            }
+            let hidden = total - tiles.len();
             if std::env::var("ONECURSOR_SHAPES").is_ok() {
                 // Development aid: one sample of each frame, drawn only (never saved).
                 let sample = |id: u32, name: &str, kind: &str, shape: Shape, edge: oc_engine::Side, span: (f64, f64), landscape: bool| Tile {
@@ -1345,6 +1469,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     name: name.into(),
                     kind: kind.into(),
                     shape,
+                    symbol: None,
                     landscape,
                     edge,
                     span,
@@ -1377,6 +1502,12 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     Page::Shortcuts => self.shortcuts_blocks(),
                     Page::General => self.general_blocks(),
                 },
+                header: vec![
+                    Ctl::Text("Show offline".into()),
+                    Ctl::Switch { on: self.settings.show_offline, tag: tag(A_SHOW_OFFLINE, 0, 0), locked: false },
+                    Ctl::Button { title: "Pair a device".into(), tag: tag(A_PAIR, 0, 0), look: BtnLook::Normal },
+                ],
+                hidden,
                 meter: self.meter(),
             }
         }
@@ -1416,8 +1547,39 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                             return self.on_form(t, v);
                         }
                         A_RESET_BT => self.reset_bluetooth("asked from the window"),
+                        A_SHOW_OFFLINE => {
+                            self.settings.show_offline = !self.settings.show_offline;
+                            log!("arrange: offline devices {}", if self.settings.show_offline { "shown" } else { "hidden" });
+                            self.save();
+                        }
+                        A_SHOW_DEV => {
+                            if let Some(d) = self.settings.by_id_mut(id) {
+                                d.hidden = !d.hidden;
+                            }
+                            self.save();
+                        }
+                        A_SYMBOL_PICK => {
+                            // Clicking the symbol a device already has takes it off.
+                            let pick = SYMBOL_PICKS[val.min(SYMBOL_PICKS.len() - 1)];
+                            let same = self.settings.by_id(id).is_some_and(|d| d.symbol.as_deref() == Some(pick));
+                            self.settings.rename(id, "", if same { "" } else { pick });
+                            self.save();
+                        }
+                        A_EMOJI => return Some(Deferred::Emoji(id)),
+                        A_PAIR => self.ui_page = Page::Devices,
                         _ => return self.on_form(t, v),
                     }
+                }
+                arrange::Event::Text(t, text) => {
+                    // Typed in the inspector: applied as it's typed, saved each time.
+                    let (action, id, _) = untag(t);
+                    let symbol = self.settings.by_id(id).and_then(|d| d.symbol.clone()).unwrap_or_default();
+                    match action {
+                        A_NAME => self.settings.rename(id, &text, &symbol),
+                        A_SYMBOL => self.settings.rename(id, "", &text),
+                        _ => return None,
+                    }
+                    self.save();
                 }
                 arrange::Event::Closed => {}
             }
@@ -1450,8 +1612,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                             .devices
                             .iter()
                             .map(|d| {
-                                Field::new(d.name.clone(), vec![Ctl::Button { title: "Select".into(), tag: tag(A_SELECT, d.id, 0), look: BtnLook::Ghost }])
-                                    .note(self.settings.placement_label(d))
+                                let hidden = if d.hidden { " · hidden" } else { "" };
+                                Field::new(d.label(), vec![Ctl::Button { title: "Select".into(), tag: tag(A_SELECT, d.id, 0), look: BtnLook::Ghost }])
+                                    .note(format!("{}{hidden}", self.settings.placement_label(d)))
                                     .dot(self.color_of(d.id))
                             })
                             .collect(),
@@ -1516,8 +1679,36 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     }],
                 )]));
             } else {
-                v.push(Block::Title { text: d.name.clone(), sub: format!("{} · {state}{shortcut}", d.kind.label()), dot: Some(self.color_of(d.id)) });
+                v.push(Block::Title { text: d.label(), sub: format!("{} · {state}{shortcut}", d.kind.label()), dot: Some(self.color_of(d.id)) });
             }
+            // How it appears: the user's own name and symbol, and whether it's on the canvas.
+            let shown_note = if d.hidden {
+                "Hidden from this view. It still works as usual"
+            } else if !self.settings.show_offline && !linked {
+                "Offline devices are hidden; turn on Show offline above"
+            } else {
+                "Turn off to keep the view tidy"
+            };
+            // Name and symbol, edited right here; changes apply as you type.
+            let symbol = d.symbol.clone().unwrap_or_default();
+            v.push(Block::Group(vec![
+                Field::new("Name", vec![Ctl::Input { text: d.name.clone(), placeholder: "Device name".into(), tag: tag(A_NAME, d.id, 0), width: 150.0 }]),
+                Field::new(
+                    "Symbol",
+                    vec![
+                        Ctl::Input { text: symbol.clone(), placeholder: "None".into(), tag: tag(A_SYMBOL, d.id, 0), width: 52.0 },
+                        Ctl::Button { title: "Emoji…".into(), tag: tag(A_EMOJI, d.id, 0), look: BtnLook::Ghost },
+                    ],
+                ),
+            ]));
+            v.push(Block::Buttons(vec![Ctl::Emoji {
+                items: SYMBOL_PICKS.iter().map(|e| e.to_string()).collect(),
+                selected: SYMBOL_PICKS.iter().position(|e| *e == symbol).unwrap_or(usize::MAX),
+                tag: tag(A_SYMBOL_PICK, d.id, 0),
+            }]));
+            v.push(Block::Group(vec![
+                Field::new("Show in Arrange", vec![Ctl::Switch { on: !d.hidden, tag: tag(A_SHOW_DEV, d.id, 0), locked: false }]).note(shown_note),
+            ]));
             let tip = match d.kind {
                 DeviceKind::Iphone => Some("The pointer shows on iPhone only with Settings › Accessibility › Touch › AssistiveTouch turned on."),
                 DeviceKind::AndroidTv => Some("Right-click is Back, middle-click is Home. If the TV shows no pointer, choose D-pad above."),
@@ -1580,9 +1771,11 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                             if n < 9 {
                                 trailing.push(Ctl::Keys(vec!["⌃".into(), "⌥".into(), format!("{}", n + 1)]));
                             }
-                            trailing.push(Ctl::Button { title: "Arrange".into(), tag: tag(A_ARRANGE_DEV, d.id, 0), look: BtnLook::Ghost });
-                            Field::new(d.name.clone(), trailing)
-                                .note(format!("{} · {}", d.kind.label(), self.settings.placement_label(d)))
+                            // Name, symbol and placement are all edited in Arrange's side panel.
+                            trailing.push(Ctl::Button { title: "Edit".into(), tag: tag(A_ARRANGE_DEV, d.id, 0), look: BtnLook::Ghost });
+                            let hidden = if d.hidden { " · hidden from Arrange" } else { "" };
+                            Field::new(d.label(), trailing)
+                                .note(format!("{} · {}{hidden}", d.kind.label(), self.settings.placement_label(d)))
                                 .dot(self.color_of(d.id))
                         })
                         .collect(),
@@ -1607,9 +1800,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             let subs = [
                 "A soft burst at the crossing",
                 "The edge stretches as you push",
-                "Sparks fly at your crossing speed",
+                "Sparks at your crossing speed",
                 "Rings spread from where you land",
-                "A beam traces the edge you crossed",
+                "Traces the edge you crossed",
             ];
             let size_i = SIZES.iter().position(|s| (f.intensity - s).abs() < 1e-6).unwrap_or(2);
             vec![
@@ -1656,9 +1849,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 ]),
                 Block::Heading("Safety".into()),
                 Block::Group(vec![
-                    Field::new("Release every key and button when control returns", vec![Ctl::Switch { on: true, tag: 0, locked: true }])
+                    Field::new("Release every key and button when control returns", vec![Ctl::Status { text: "Always on".into(), ok: true }])
                         .note("Also on sleep, disconnect, Bluetooth reset, secure input and quit"),
-                    Field::new("Block Mac gestures while on a device", vec![Ctl::Switch { on: true, tag: 0, locked: true }])
+                    Field::new("Block Mac gestures while on a device", vec![Ctl::Status { text: "Always on".into(), ok: true }])
                         .note("A swipe can't switch Spaces behind your back"),
                 ]),
             ]
@@ -1705,6 +1898,12 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                     Field::new("Show this window at launch", vec![Ctl::Switch { on: self.settings.show_window, tag: tag(A_SHOWWIN, 0, 0), locked: false }])
                         .note("When you open oneCursor yourself, not at login"),
                 ]),
+                Block::Heading("Arrange".into()),
+                Block::Group(vec![Field::new(
+                    "Show offline devices",
+                    vec![Ctl::Switch { on: self.settings.show_offline, tag: tag(A_SHOW_OFFLINE, 0, 0), locked: false }],
+                )
+                .note("Turn off to show only connected devices in Arrange. Also in the Arrange header")]),
                 Block::Heading("oneCursor".into()),
                 Block::Group(vec![
                     Field::new("Pause oneCursor", vec![Ctl::Switch { on: self.settings.paused, tag: tag(A_PAUSE, 0, 0), locked: false }])
@@ -1839,6 +2038,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             let active = self.engine.active_target();
             let status = if self.settings.paused {
                 "paused".to_string()
+            } else if let Some(owner) = &self.secure {
+                format!("on hold: {}", held_reason(owner.as_deref()))
             } else if let Some(t) = active {
                 format!("controlling {}", self.name_of(t))
             } else if self.ready.is_empty() {
@@ -1924,7 +2125,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 sub.push(MenuEntry::Separator);
                 sub.push(MenuEntry::item("Forget this device", tag(A_FORGET, d.id, 0)));
                 v.push(MenuEntry::Submenu {
-                    title: format!("{dot} {} — {}{shortcut}", d.name, self.settings.placement_label(d)),
+                    title: format!("{dot} {} — {}{shortcut}", d.label(), self.settings.placement_label(d)),
                     entries: sub,
                 });
             }
@@ -2026,9 +2227,21 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 }
                 return None;
             }
-            if self.engine.is_remote() && perms::secure_input_enabled() {
-                log!("secure input is active (password field?) — returning to this Mac so keys can't leak");
-                self.run_engine(|e, now, out| e.suspend(now, out));
+            let secure = perms::secure_input_enabled();
+            if secure != self.secure.is_some() {
+                if secure {
+                    let owner = perms::secure_input_owner().map(|(name, _)| name);
+                    let who = owner.clone().unwrap_or_else(|| "an app".into());
+                    log!("secure input is on ({who}) — crossings held so keys can't leak");
+                    self.secure = Some(owner);
+                } else {
+                    log!("secure input is off — crossings resume");
+                    self.secure = None;
+                    self.secure_noticed = false;
+                    self.notice.hide();
+                }
+                self.run_engine(|e, now, out| e.set_hold(now, secure, out));
+                self.update_icon();
             }
             self.sample_cpu(now);
             // Devices still without a real name: ask macOS (Bluetooth may not have been up yet).
@@ -2113,6 +2326,27 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
             .unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0))
     }
 
+    /// Why crossings are held, for the menu and the icon's tooltip.
+    fn held_reason(owner: Option<&str>) -> String {
+        format!("{} has secure typing on", owner.unwrap_or("an app"))
+    }
+
+    /// The message beside the edge when a crossing is held: (title, body).
+    fn held_message(owner: Option<&(String, String)>) -> (String, String) {
+        const STAYS: &str = "oneCursor paused here so your typing stays on this Mac.";
+        match owner {
+            Some((name, bundle)) if bundle == "com.apple.Terminal" || bundle == "com.googlecode.iterm2" => (
+                format!("{name} has Secure Keyboard Entry on"),
+                format!("{STAYS} Turn it off in the {name} menu to cross again."),
+            ),
+            Some((name, _)) => (
+                format!("{name} has a password field active"),
+                format!("{STAYS} Click outside the field or switch tabs to cross again."),
+            ),
+            None => ("A password field is active".into(), format!("{STAYS} Click outside the field to cross again.")),
+        }
+    }
+
     fn play_crossing(look: Look, at: Point, edge: oc_engine::Side, leaving: bool, speed: f64) {
         let display = display_at(at);
         with_app(|a| a.anim.cross(look, at, display, edge, leaving, speed));
@@ -2128,7 +2362,8 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
         s.push_str(&format!("Bluetooth authorization: {}\n", HidPeripheral::authorization()));
         s.push_str(&format!("Accessibility: {}\n", if p.accessibility { "granted" } else { "NOT granted" }));
         s.push_str(&format!("Input Monitoring: {}\n", if p.input_monitoring { "granted" } else { "NOT granted" }));
-        s.push_str(&format!("Secure input active: {}\n", perms::secure_input_enabled()));
+        let holder = perms::secure_input_owner().map(|(n, b)| format!(" (held by {n}, {b})")).unwrap_or_default();
+        s.push_str(&format!("Secure input active: {}{holder}\n", perms::secure_input_enabled()));
         for (i, d) in cursor::displays().iter().enumerate() {
             s.push_str(&format!("Display {i}: {:.0}×{:.0} at ({:.0},{:.0})\n", d.w, d.h, d.x, d.y));
         }
@@ -2138,6 +2373,22 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
     pub fn main() {
         // `onecursor make-icon DIR`: render the app icon set (see scripts/make-icon.sh).
         let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("notice-png") {
+            // Render the held-crossing message for each case, for visual checks.
+            let mtm = MainThreadMarker::new().expect("main thread");
+            let dir = args.get(2).cloned().unwrap_or_else(|| ".".into());
+            let n = Notice::new(mtm);
+            let cases = [
+                ("chrome", Some(("Google Chrome".to_string(), "com.google.Chrome".to_string()))),
+                ("terminal", Some(("Terminal".to_string(), "com.apple.Terminal".to_string()))),
+                ("unknown", None),
+            ];
+            for (name, owner) in cases {
+                let (title, body) = held_message(owner.as_ref());
+                println!("{name}: {}", n.write_png(&title, &body, oc_engine::Side::Right, &format!("{dir}/notice-{name}.png")));
+            }
+            return;
+        }
         if args.get(1).map(String::as_str) == Some("make-icon") {
             let dir = args.get(2).cloned().unwrap_or_else(|| "AppIcon.iconset".into());
             let _ = std::fs::create_dir_all(&dir);
@@ -2147,7 +2398,7 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 ok &= oc_macos::logo::write_icon_png(pt * scale, &format!("{dir}/{name}"));
             }
             if let Some(extra) = args.get(3) {
-                for (name, st) in [("idle", logo::Status::Idle), ("controlling", logo::Status::Controlling), ("paused", logo::Status::Paused)] {
+                for (name, st) in [("idle", logo::Status::Idle), ("controlling", logo::Status::Controlling), ("paused", logo::Status::Paused), ("held", logo::Status::Held)] {
                     ok &= logo::write_status_png(st, &format!("{extra}/status-{name}.png"));
                 }
             }
@@ -2231,6 +2482,9 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 route: None,
                 cursor: CursorControl::new(),
                 anim: Animator::new(mtm),
+                notice: Notice::new(mtm),
+                secure: None,
+                secure_noticed: false,
                 motion: VecDeque::new(),
                 prox_on: false,
                 session: None,
@@ -2346,6 +2600,11 @@ Shortcuts: Ctrl+Option+1…9 jumps to device 1…9 (same again to come back), Ct
                 }
                 if let Ok(dir) = std::env::var("ONECURSOR_DRAGTEST") {
                     runloop::after(1.0, move || drag_test(mtm, dir, 0));
+                }
+                if let Ok(dir) = std::env::var("ONECURSOR_TYPETEST") {
+                    // Development aid: type into the first device's Name field through the
+                    // real text system, click a symbol chip, then snapshot the window.
+                    runloop::after(3.0, move || type_test(mtm, dir));
                 }
                 if let Ok(path) = std::env::var("ONECURSOR_SNAPSHOT") {
                     runloop::after(6.0, move || debug_snapshots(mtm, &path));
