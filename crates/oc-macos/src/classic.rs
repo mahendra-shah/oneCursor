@@ -798,6 +798,9 @@ impl Delegate {
     }
 
     fn publish_record(&self) -> bool {
+        if std::env::var_os("ONECURSOR_NO_RADIO").is_some() {
+            return false;
+        }
         let now = Instant::now();
         if self.ivars().st.borrow().record_retry_at.is_some_and(|t| now < t) {
             return false;
@@ -1417,6 +1420,19 @@ fn dedup_candidates(raw: Vec<Candidate>) -> Vec<Candidate> {
     map.into_values().collect()
 }
 
+/// Names of paired devices with a classic link to this Mac right now (any profile).
+/// A Windows PC that reconnects "oneCursor" from its side gets only the classic audio
+/// link this way, not the keyboard and mouse: the window says so instead of "Offline".
+pub fn classic_connected_names() -> Vec<String> {
+    let arr: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![class!(IOBluetoothDevice), pairedDevices] };
+    let Some(arr) = arr else { return Vec::new() };
+    arr.iter()
+        .filter(|d| unsafe { msg_send![&**d, isConnected] })
+        .filter_map(|d| name_of_dev(&d))
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
 /// Paired devices that can be classic HID hosts for us.
 fn candidates(known: &BTreeSet<String>) -> Vec<Candidate> {
     let arr: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![class!(IOBluetoothDevice), pairedDevices] };
@@ -1463,14 +1479,17 @@ impl ClassicHid {
         alive_ptr.store((&*delegate as *const Delegate) as usize, Ordering::SeqCst);
 
         // The service record is not published here: see `record_needed`.
-        let connect_note: Option<Retained<AnyObject>> = unsafe {
+        // `ONECURSOR_NO_RADIO` (a copy taking pictures of the window): listen to nothing,
+        // so it can never page, adopt or publish beside the copy running the devices.
+        let radio_off = std::env::var("ONECURSOR_NO_RADIO").is_ok();
+        let connect_note: Option<Retained<AnyObject>> = if radio_off { None } else { unsafe {
             msg_send![
                 class!(IOBluetoothDevice),
                 registerForConnectNotifications: &*delegate,
                 selector: objc2::sel!(deviceConnected:device:)
             ]
-        };
-        let incoming_ctrl_note: Option<Retained<AnyObject>> = unsafe {
+        } };
+        let incoming_ctrl_note: Option<Retained<AnyObject>> = if radio_off { None } else { unsafe {
             msg_send![
                 class!(IOBluetoothL2CAPChannel),
                 registerForChannelOpenNotifications: &*delegate,
@@ -1478,8 +1497,8 @@ impl ClassicHid {
                 withPSM: 0x11u16,
                 direction: DIR_INCOMING
             ]
-        };
-        let incoming_intr_note: Option<Retained<AnyObject>> = unsafe {
+        } };
+        let incoming_intr_note: Option<Retained<AnyObject>> = if radio_off { None } else { unsafe {
             msg_send![
                 class!(IOBluetoothL2CAPChannel),
                 registerForChannelOpenNotifications: &*delegate,
@@ -1487,7 +1506,7 @@ impl ClassicHid {
                 withPSM: 0x13u16,
                 direction: DIR_INCOMING
             ]
-        };
+        } };
         Self {
             delegate,
             _connect_note: connect_note,
@@ -1656,6 +1675,9 @@ impl ClassicHid {
     /// host is being set up and must not be starved of radio time); channels to
     /// phones that are already linked are still opened.
     pub fn tick(&self, allow_page: bool) {
+        if std::env::var_os("ONECURSOR_NO_RADIO").is_some() {
+            return;
+        }
         self.delegate.sync_record();
         let now = Instant::now();
         // Prune any link whose ACL disconnected, pairing was forgotten, or L2CAP stream died.

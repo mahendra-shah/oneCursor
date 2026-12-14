@@ -1,9 +1,9 @@
 //! The oneCursor mark, drawn in one place and used everywhere: the app icon, the
 //! window's sidebar, the menu-bar icon.
 //!
-//! The idea is the product: a pointer cut by the edge it crosses. A plain pointer,
-//! split by a narrow vertical slit — the screen edge — with the part already across
-//! in amber. Flat graphite, one accent, precise geometry; nothing else.
+//! "Two screens, one pointer": a computer screen and a phone side by side, the
+//! pointer between them, already on its way across. Flat graphite, light outlines,
+//! one amber pointer; nothing else.
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -13,22 +13,26 @@ use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 use crate::paint::{nsrect, rgb, rounded, AMBER};
 
-/// The classic pointer on a 24-unit grid (y down): tip, foot, notch, tail, wing.
-const POINTER: [(f64, f64); 7] =
-    [(5.6, 2.6), (5.6, 19.4), (9.5, 15.7), (12.1, 21.4), (14.9, 20.1), (12.3, 14.6), (17.6, 14.6)];
-/// The slit (the screen edge) between x = SLIT.0 and SLIT.1.
-const SLIT: (f64, f64) = (8.4, 9.7);
+/// The classic pointer, tip at (0, 0), in its own units (y down).
+const POINTER: [(f64, f64); 7] = [(0.0, 0.0), (0.0, 16.8), (3.9, 13.1), (6.5, 18.8), (9.3, 17.5), (6.7, 12.0), (12.0, 12.0)];
 
-fn pointer_path(r: NSRect) -> Retained<NSBezierPath> {
+/// The pointer with its tip at `tip` (24-unit grid of `r`), `scale` of its own units.
+fn pointer_path(r: NSRect, tip: (f64, f64), scale: f64) -> Retained<NSBezierPath> {
     let k = r.size.width / 24.0;
     let p = NSBezierPath::new();
     for (i, (x, y)) in POINTER.iter().enumerate() {
-        let pt = NSPoint::new(r.origin.x + x * k, r.origin.y + y * k);
+        let pt = NSPoint::new(r.origin.x + (tip.0 + x * scale) * k, r.origin.y + (tip.1 + y * scale) * k);
         if i == 0 { p.moveToPoint(pt) } else { p.lineToPoint(pt) }
     }
     p.closePath();
     p.setLineJoinStyle(NSLineJoinStyle::Round);
     p
+}
+
+/// A rounded rectangle on the 24-unit grid of `r`.
+fn grid_rect(r: NSRect, x: f64, y: f64, w: f64, h: f64, rad: f64) -> Retained<NSBezierPath> {
+    let k = r.size.width / 24.0;
+    rounded(nsrect(r.origin.x + x * k, r.origin.y + y * k, w * k, h * k), rad * k)
 }
 
 fn save() {
@@ -38,48 +42,51 @@ fn restore() {
     let _: () = unsafe { msg_send![class!(NSGraphicsContext), restoreGraphicsState] };
 }
 
-/// How the pointer's two halves are painted.
-#[derive(Clone, Copy)]
-pub enum Ink {
-    /// Light near side, amber far side (the brand colours).
-    Brand,
-    /// One colour for a menu-bar template image; a hollow half is drawn as an outline.
-    Template { hollow_near: bool, hollow_far: bool },
-}
-
-/// The pointer in a square `r` (flipped coordinates, y down).
-pub fn pointer(r: NSRect, ink: Ink) {
-    let k = r.size.width / 24.0;
-    let near = nsrect(r.origin.x - k, r.origin.y - k, (SLIT.0 + 1.0) * k, 26.0 * k);
-    let far = nsrect(r.origin.x + SLIT.1 * k, r.origin.y - k, (24.0 - SLIT.1 + 1.0) * k, 26.0 * k);
-    let (near_c, far_c, hn, hf) = match ink {
-        Ink::Brand => (0xefefef, AMBER, false, false),
-        Ink::Template { hollow_near, hollow_far } => (0x000000, 0x000000, hollow_near, hollow_far),
-    };
-    for (clip, c, outline) in [(near, near_c, hn), (far, far_c, hf)] {
-        save();
-        NSBezierPath::clipRect(clip);
-        let col = rgb(c, 1.0);
-        let path = pointer_path(r);
-        if outline {
-            path.setLineWidth(1.7 * k);
-            col.setStroke();
-            path.stroke();
-        } else {
-            // Softly rounded corners: stroke in the fill colour with a round join.
-            path.setLineWidth(1.1 * k);
-            col.setFill();
-            col.setStroke();
-            path.fill();
-            path.stroke();
+/// Cut the next strokes out of what's drawn (a gap around the pointer), or draw normally.
+fn knockout(on: bool) {
+    unsafe {
+        let ctx: Option<Retained<AnyObject>> = msg_send![class!(NSGraphicsContext), currentContext];
+        if let Some(ctx) = ctx {
+            // NSCompositingOperationClear = 0, NSCompositingOperationSourceOver = 2.
+            let op: usize = if on { 0 } else { 2 };
+            let _: () = msg_send![&*ctx, setCompositingOperation: op];
         }
-        restore();
     }
 }
 
-/// The app icon artwork in a square `r` (flipped): graphite tile, the screen edge
-/// as a hairline, the split pointer. `r` is the full icon canvas; the tile sits on
-/// the macOS icon grid inside it.
+/// The mark in a square `r` (flipped, 24-unit grid): screen, stand, phone, pointer.
+/// `ink`/`accent`: outline and pointer colours. `gap`: the pointer is cut free of the
+/// outlines it overlaps (cleared to transparent, so draw the mark on its own layer).
+fn mark(r: NSRect, ink: u32, accent: u32, gap: bool) {
+    let k = r.size.width / 24.0;
+    let col = rgb(ink, 1.0);
+    col.setStroke();
+    col.setFill();
+    let screen = grid_rect(r, 2.0, 5.5, 12.5, 9.0, 1.6);
+    screen.setLineWidth(1.5 * k);
+    screen.stroke();
+    grid_rect(r, 6.0, 16.2, 4.5, 1.4, 0.7).fill();
+    let phone = grid_rect(r, 16.6, 7.0, 5.4, 10.5, 1.4);
+    phone.setLineWidth(1.5 * k);
+    phone.stroke();
+    let ptr = pointer_path(r, (12.3, 9.6), 0.62);
+    if gap {
+        knockout(true);
+        ptr.setLineWidth(2.6 * k);
+        ptr.stroke();
+        ptr.fill();
+        knockout(false);
+    }
+    let a = rgb(accent, 1.0);
+    a.setFill();
+    a.setStroke();
+    ptr.setLineWidth(0.7 * k);
+    ptr.fill();
+    ptr.stroke();
+}
+
+/// The app icon artwork in a square `r` (flipped): a graphite tile on the macOS icon
+/// grid with the mark on it. `r` is the full icon canvas.
 pub fn icon(r: NSRect) {
     let u = r.size.width / 1024.0;
     let tile = nsrect(r.origin.x + 100.0 * u, r.origin.y + 100.0 * u, 824.0 * u, 824.0 * u);
@@ -99,18 +106,13 @@ pub fn icon(r: NSRect) {
         body.fill();
         restore();
     }
-    // Graphite, a touch lighter in the upper half.
-    let art = nsrect(r.origin.x + 196.0 * u, r.origin.y + 190.0 * u, 620.0 * u, 620.0 * u);
-    let k = art.size.width / 24.0;
+    // Graphite, a touch lighter at the top.
     save();
     body.addClip();
-    rgb(0x171717, 1.0).setFill();
+    rgb(0x161616, 1.0).setFill();
     NSBezierPath::fillRect(tile);
-    // The screen edge: a hairline through the slit, top to bottom.
-    let seam_x = art.origin.x + (SLIT.0 + SLIT.1) / 2.0 * k;
-    let w = (4.0 * u).max(0.75);
-    rgb(AMBER, 0.3).setFill();
-    NSBezierPath::fillRect(nsrect(seam_x - w / 2.0, tile.origin.y, w, tile.size.height));
+    rgb(0x1c1c1c, 1.0).setFill();
+    NSBezierPath::fillRect(nsrect(tile.origin.x, tile.origin.y, tile.size.width, tile.size.height * 0.5));
     restore();
     // Fine inner rim.
     let inset = (1.5 * u).max(0.5);
@@ -121,7 +123,23 @@ pub fn icon(r: NSRect) {
     rgb(0xffffff, 0.09).setStroke();
     rim.setLineWidth((3.0 * u).max(0.5));
     rim.stroke();
-    pointer(art, Ink::Brand);
+    // The pointer's gap is drawn in the tile's colour (it can't clear through the tile).
+    let art = nsrect(r.origin.x + 212.0 * u, r.origin.y + 212.0 * u, 600.0 * u, 600.0 * u);
+    mark(art, 0xe6e6e6, AMBER, false);
+    let k = art.size.width / 24.0;
+    let ptr = pointer_path(art, (12.3, 9.6), 0.62);
+    // Redraw the pointer over a graphite halo so it reads as in front of the phone.
+    save();
+    rgb(0x181818, 1.0).setStroke();
+    ptr.setLineWidth(2.6 * k);
+    ptr.stroke();
+    let a = rgb(AMBER, 1.0);
+    a.setFill();
+    a.setStroke();
+    ptr.setLineWidth(0.7 * k);
+    ptr.fill();
+    ptr.stroke();
+    restore();
 }
 
 /// Render `draw` into a `px`-pixel square bitmap; the drawing code sees y-down
@@ -175,31 +193,48 @@ pub enum Status {
     Held,
 }
 
-/// The menu-bar icon: the split pointer as an 18-pt template image (macOS tints it).
+/// The menu-bar icon: the mark as an 18-pt template image (macOS tints it).
+/// On a device the phone fills in; paused, the pointer is an outline; held, two
+/// pause bars sit under the phone.
 pub fn status_image(state: Status) -> Retained<NSImage> {
     let pt = 18.0;
     let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(pt, pt));
     for scale in [1usize, 2, 3] {
         let px = 18 * scale;
         let rep = bitmap(px, |r| {
-            let s = r.size.width;
-            let a = nsrect(r.origin.x - s * 0.06, r.origin.y - s * 0.02, s * 1.04, s * 1.04);
-            let (hollow_near, hollow_far) = match state {
-                Status::Idle => (false, false),
-                // The pointer is over on a device: the near half empties.
-                Status::Controlling => (true, false),
-                // Nothing crosses: the whole pointer in outline.
-                Status::Paused => (true, true),
-                Status::Held => (false, false),
-            };
-            pointer(a, Ink::Template { hollow_near, hollow_far });
+            let k = r.size.width / 24.0;
+            let ink = rgb(0x000000, 1.0);
+            ink.setStroke();
+            ink.setFill();
+            let screen = grid_rect(r, 1.5, 4.5, 11.0, 8.0, 1.4);
+            screen.setLineWidth(1.5 * k);
+            screen.stroke();
+            let phone = grid_rect(r, 15.6, 6.0, 5.6, 11.0, 1.4);
+            phone.setLineWidth(1.5 * k);
+            if state == Status::Controlling {
+                phone.fill();
+            }
+            phone.stroke();
+            let ptr = pointer_path(r, (10.6, 9.0), 0.6);
+            // A clear gap around the pointer, so it stands free of the outlines.
+            knockout(true);
+            ptr.setLineWidth(2.4 * k);
+            ptr.stroke();
+            ptr.fill();
+            knockout(false);
+            ink.setStroke();
+            ink.setFill();
+            if state == Status::Paused {
+                ptr.setLineWidth(1.3 * k);
+                ptr.stroke();
+            } else {
+                ptr.setLineWidth(0.6 * k);
+                ptr.fill();
+                ptr.stroke();
+            }
             if state == Status::Held {
-                // Two short bars beside the pointer's tail (24-unit grid, y down).
-                let k = a.size.width / 24.0;
-                for x in [17.6, 20.6] {
-                    let bar = nsrect(a.origin.x + x * k, a.origin.y + 15.8 * k, 1.9 * k, 6.4 * k);
-                    rgb(0x000000, 1.0).setFill();
-                    rounded(bar, 0.5 * k).fill();
+                for x in [17.0, 19.6] {
+                    grid_rect(r, x, 19.0, 1.6, 4.0, 0.4).fill();
                 }
             }
         });

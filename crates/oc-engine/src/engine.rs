@@ -141,9 +141,14 @@ pub struct Target {
     /// (top→bottom on left/right edges, left→right on top/bottom edges).
     pub span: (f64, f64),
     /// `None`: attached to the local desktop's outer `edge`. `Some(p)`: attached to
-    /// side `edge` of target `p`. Only absolute-mode parents lead onward, because
-    /// only there is the pointer position exact.
+    /// side `edge` of target `p`. An absolute-mode parent knows its pointer exactly; a
+    /// relative one leads on from an estimate (see `rel_size`).
     pub parent: Option<TargetId>,
+    /// Relative mode: the screen's assumed size in HID counts (width, height), used to
+    /// estimate where the pointer is so devices beside this one can be reached. Sized
+    /// generously: too big costs a firmer push at the far side, too small would hop
+    /// before the pointer gets there.
+    pub rel_size: (f64, f64),
 }
 
 impl Target {
@@ -158,6 +163,7 @@ impl Target {
             tv_buttons: false,
             span: (0.0, 1.0),
             parent: None,
+            rel_size: (1400.0, 1400.0),
         }
     }
 }
@@ -311,6 +317,13 @@ pub struct Engine {
     entry_along: f64,
     /// Which side of the active absolute target the push accumulator is filling.
     push_side: Option<Side>,
+    /// Relative mode: push through a side that leads on to another device (kept apart
+    /// from `push`, which the return path resets on every outward move).
+    onward: f64,
+    onward_ms: f64,
+    onward_side: Option<Side>,
+    /// The estimate (position, screen size) when the last hop left a relative device.
+    hop_estimate: Option<((f64, f64), (f64, f64))>,
 
     ctrl_tap_armed: bool,
     ctrl_taps: [f64; 3],
@@ -342,6 +355,10 @@ impl Engine {
             park: Point::default(),
             depth: 0.0,
             abs: (0.0, 0.0),
+            onward: 0.0,
+            onward_ms: 0.0,
+            onward_side: None,
+            hop_estimate: None,
             entry_display: None,
             frac: (0.0, 0.0),
             scroll_frac: (0.0, 0.0),
@@ -366,6 +383,12 @@ impl Engine {
 
     pub fn is_remote(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Where the pointer was believed to be when the last hop left a relative device
+    /// (for the log: tells whether hops come early or late). Taken once.
+    pub fn take_hop_estimate(&mut self) -> Option<((f64, f64), (f64, f64))> {
+        self.hop_estimate.take()
     }
 
     pub fn active_target(&self) -> Option<TargetId> {
@@ -772,7 +795,14 @@ impl Engine {
                 self.frac = (fx - ix, fy - iy);
                 if ix != 0.0 || iy != 0.0 {
                     out.push(Command::Motion { dx: ix as i32, dy: iy as i32 });
-                    if self.remote_buttons == 0 && self.remote_return(now, &t, ix, iy) { Hop::Back } else { Hop::Stay }
+                    let over = self.track_relative(&t, ix, iy);
+                    if self.remote_buttons != 0 {
+                        Hop::Stay
+                    } else if self.remote_return(now, &t, ix, iy) {
+                        Hop::Back
+                    } else {
+                        self.relative_onward(now, &t, over)
+                    }
                 } else {
                     Hop::Stay
                 }
@@ -799,6 +829,7 @@ impl Engine {
                 TargetMode::Absolute { width, height } => along_on(t.edge.opposite(), self.abs, width, height),
                 _ => self.entry_along,
             };
+            // `along` is on this device's side; the parent's matching side is `t.edge`.
             self.switch(ps, to_parent(t.span, along), t.edge, out);
             return;
         }
@@ -820,6 +851,8 @@ impl Engine {
         self.scroll_frac = (0.0, 0.0);
         self.dpad_acc = (0.0, 0.0);
         self.fling = 0.0;
+        self.onward = 0.0;
+        self.onward_side = None;
         self.entry_along = along;
         out.push(Command::SwitchRemote { from, to: t.id });
         match t.mode {
@@ -832,9 +865,27 @@ impl Engine {
                 let (ux, uy) = side.opposite().unit();
                 let mag = (t.remote_depth * 3.0).min(30000.0);
                 out.push(Command::Motion { dx: (-ux * mag) as i32, dy: (-uy * mag) as i32 });
+                self.abs = side_pos(side, along, t.rel_size.0, t.rel_size.1);
+                // Arriving through a side other than the way back (from a device beside
+                // this one): the way back to the anchor is across the whole screen.
+                self.depth = Self::depth_from(&t, self.abs);
             }
             _ => {}
         }
+    }
+
+    /// Relative mode: how far the estimated pointer is from the side leading back to
+    /// the anchor, in the return path's terms (counts, at most `remote_depth`).
+    fn depth_from(t: &Target, abs: (f64, f64)) -> f64 {
+        let (w, h) = t.rel_size;
+        let (mx, my) = ((w - 1.0).max(0.0), (h - 1.0).max(0.0));
+        let d = match t.edge.opposite() {
+            Side::Left => abs.0,
+            Side::Right => mx - abs.0,
+            Side::Top => abs.1,
+            Side::Bottom => my - abs.1,
+        };
+        d.clamp(0.0, t.remote_depth)
     }
 
     /// LOCAL: accumulate outward push at an armed edge. Returns (slot, park point) on fire.
@@ -981,6 +1032,47 @@ impl Engine {
         self.accumulate_push(now, overflow)
     }
 
+    /// Relative mode: move the estimate of the target's pointer, pinned to its screen
+    /// like the real one. Returns the side pushed past and by how much, if any.
+    fn track_relative(&mut self, t: &Target, ix: f64, iy: f64) -> Option<(Side, f64)> {
+        let (w, h) = t.rel_size;
+        let (mx, my) = ((w - 1.0).max(0.0), (h - 1.0).max(0.0));
+        let (nx, ny) = (self.abs.0 + ix, self.abs.1 + iy);
+        self.abs = (nx.clamp(0.0, mx), ny.clamp(0.0, my));
+        let over = [(Side::Left, -nx), (Side::Right, nx - mx), (Side::Top, -ny), (Side::Bottom, ny - my)];
+        over.into_iter().filter(|o| o.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Relative mode: pushing on past a side with a device beside it hops into that
+    /// device. The side facing back is the return path's (`remote_return`).
+    fn relative_onward(&mut self, now: f64, t: &Target, over: Option<(Side, f64)>) -> Hop {
+        let Some((side, amount)) = over.filter(|(side, _)| *side != t.edge.opposite()) else {
+            self.onward = 0.0;
+            self.onward_side = None;
+            return Hop::Stay;
+        };
+        let (w, h) = t.rel_size;
+        let along = along_on(side, self.abs, w, h);
+        let Some(child) = self.targets.iter().position(|s| s.link && s.t.parent == Some(t.id) && s.t.edge == side && span_hit(s.t.span, along)) else {
+            return Hop::Stay;
+        };
+        if self.onward_side != Some(side) {
+            self.onward = 0.0;
+            self.onward_side = Some(side);
+        }
+        let dt = (now - self.onward_ms).max(0.0);
+        self.onward = self.onward * (-dt / self.cfg.push_tau_ms).exp() + amount;
+        self.onward_ms = now;
+        if self.onward >= self.cfg.push_threshold {
+            self.onward = 0.0;
+            self.onward_side = None;
+            self.hop_estimate = Some((self.abs, t.rel_size));
+            Hop::Into(child, to_child(self.targets[child].t.span, along))
+        } else {
+            Hop::Stay
+        }
+    }
+
     fn accumulate_push(&mut self, now: f64, amount: f64) -> bool {
         let dt = (now - self.push_ms).max(0.0);
         self.push = self.push * (-dt / self.cfg.push_tau_ms).exp() + amount;
@@ -1117,6 +1209,8 @@ impl Engine {
         self.dpad_acc = (0.0, 0.0);
         self.fling = 0.0;
         self.push_side = None;
+        self.onward = 0.0;
+        self.onward_side = None;
         self.entry_display = self.display_for(park);
         self.entry_along = to_child(t.span, self.desktop_along(t.edge, park));
         out.push(Command::EnterRemote { park, via, target: t.id });
@@ -1140,6 +1234,7 @@ impl Engine {
                 let (ux, uy) = t.edge.unit();
                 let mag = (t.remote_depth * 3.0).min(30000.0);
                 out.push(Command::Motion { dx: (-ux * mag) as i32, dy: (-uy * mag) as i32 });
+                self.abs = side_pos(t.edge.opposite(), self.entry_along, t.rel_size.0, t.rel_size.1);
             }
             _ => {}
         }
@@ -1900,6 +1995,65 @@ mod tests {
         out.clear();
         assert_eq!(key(&mut e, now + 1.0, key::A, false, &mut out), Verdict::Swallow);
         assert!(last_kb(&out).is_none(), "the iPad never sees the A release (it never saw the press)");
+    }
+
+    /// A Windows laptop (relative, 2600×1500 counts) on the Mac's right edge, an
+    /// iPhone beside the laptop's right side.
+    fn relative_chain() -> Engine {
+        let mut pc = Target::new(1, Side::Right, TargetMode::Relative);
+        pc.rel_size = (2600.0, 1500.0);
+        pc.remote_depth = 2600.0;
+        let mut phone = Target::new(2, Side::Right, TargetMode::Absolute { width: 401.0, height: 801.0 });
+        phone.parent = Some(1);
+        engine_with(vec![pc, phone], Config::default())
+    }
+
+    #[test]
+    fn a_relative_device_leads_on_once_the_pointer_is_pinned_at_its_far_side() {
+        let mut e = relative_chain();
+        let mut out = vec![];
+        push_edge(&mut e, 0.0, &mut out);
+        assert_eq!(entered(&out), Some(1));
+        out.clear();
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 20, &mut out); // 2000 of 2600 counts across
+        assert!(switched(&out).is_empty(), "no hop before the far side");
+        motion(&mut e, &mut now, 100.0, 0.0, 8, &mut out); // past the far side and pushing
+        assert_eq!(switched(&out), vec![(1, 2)], "pushing on past the laptop's right side reaches the iPhone");
+        assert!(!out.iter().any(|c| matches!(c, Command::ExitRemote { .. })));
+        let (x, _) = abs_after_switch(&out);
+        assert_eq!(x, 0, "arrives on the iPhone's left side");
+    }
+
+    #[test]
+    fn coming_back_to_a_relative_device_does_not_drop_straight_to_the_mac() {
+        let mut e = relative_chain();
+        let mut out = vec![];
+        push_edge(&mut e, 0.0, &mut out);
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 28, &mut out);
+        assert_eq!(e.active_target(), Some(2));
+        out.clear();
+        while e.active_target() == Some(2) && now < 2000.0 {
+            motion(&mut e, &mut now, -100.0, 0.0, 1, &mut out); // back out of the iPhone
+        }
+        assert_eq!(switched(&out), vec![(2, 1)]);
+        out.clear();
+        motion(&mut e, &mut now, -100.0, 0.0, 5, &mut out); // a little way back across the laptop
+        assert!(!out.iter().any(|c| matches!(c, Command::ExitRemote { .. })), "the laptop's far side is a long way from the Mac");
+        assert_eq!(e.active_target(), Some(1));
+    }
+
+    #[test]
+    fn no_hop_from_a_relative_device_while_dragging() {
+        let mut e = relative_chain();
+        let mut out = vec![];
+        push_edge(&mut e, 0.0, &mut out);
+        e.handle(5.0, Input::Button { index: 0, down: true }, &mut out);
+        out.clear();
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 40, &mut out);
+        assert!(switched(&out).is_empty(), "a drag never leaves the device");
     }
 
     #[test]

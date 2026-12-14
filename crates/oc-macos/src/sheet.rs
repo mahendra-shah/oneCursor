@@ -37,6 +37,11 @@ pub enum Block {
     /// Selectable preview cards for the crossing animations: (name, text).
     Cards { items: Vec<(String, String)>, selected: usize, tag: u32, color: u32 },
     Buttons(Vec<Ctl>),
+    /// How a device looks everywhere: a large badge (its symbol, or its initials) in
+    /// its colour, its name, and the symbols to choose from, all in one place.
+    /// `pick_tag` reports 0 for initials, `i + 1` for `picks[i]`; `more_tag` asks for
+    /// the emoji picker, which types into the small field at the end (`symbol_tag`).
+    Identity { name: String, symbol: Option<String>, color: u32, picks: Vec<String>, name_tag: u32, symbol_tag: u32, pick_tag: u32, more_tag: u32 },
 }
 
 pub struct Field {
@@ -45,11 +50,13 @@ pub struct Field {
     /// A small colour square before the label (a device's colour).
     pub dot: Option<u32>,
     pub trailing: Vec<Ctl>,
+    /// The whole row is a button (reports `(tag, 0)`), shown by a chevron at its end.
+    pub link: Option<u32>,
 }
 
 impl Field {
     pub fn new(label: impl Into<String>, trailing: Vec<Ctl>) -> Self {
-        Field { label: label.into(), sub: None, dot: None, trailing }
+        Field { label: label.into(), sub: None, dot: None, trailing, link: None }
     }
     pub fn note(mut self, s: impl Into<String>) -> Self {
         self.sub = Some(s.into());
@@ -58,6 +65,31 @@ impl Field {
     pub fn dot(mut self, c: u32) -> Self {
         self.dot = Some(c);
         self
+    }
+    pub fn link(mut self, tag: u32) -> Self {
+        self.link = Some(tag);
+        self
+    }
+}
+
+/// How a state reads. One rule for the whole window: green means working,
+/// amber means in use right now, grey means simply not here, red means it needs you.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Good,
+    Live,
+    Quiet,
+    Attention,
+}
+
+impl Tone {
+    pub fn color(self) -> u32 {
+        match self {
+            Tone::Good => OK,
+            Tone::Live => AMBER,
+            Tone::Quiet => 0x8c8c8c,
+            Tone::Attention => 0xff6a4d,
+        }
     }
 }
 
@@ -72,7 +104,8 @@ pub enum Look {
 pub enum Ctl {
     /// `locked`: shown but not changeable (always on).
     Switch { on: bool, tag: u32, locked: bool },
-    Status { text: String, ok: bool },
+    /// A state word with a dot before it, coloured by its tone.
+    Status { text: String, tone: Tone },
     Button { title: String, tag: u32, look: Look },
     Keys(Vec<String>),
     Select { items: Vec<String>, selected: usize, tag: u32 },
@@ -131,7 +164,7 @@ pub fn row_width(ctls: &[Ctl]) -> f64 {
 fn ctl_w(c: &Ctl) -> f64 {
     match c {
         Ctl::Switch { .. } => 38.0,
-        Ctl::Status { text, .. } => text_w(text, &sans(12.0, true)),
+        Ctl::Status { text, .. } => 13.0 + text_w(text, &sans(12.0, true)),
         Ctl::Button { title, .. } => text_w(title, &sans(12.5, true)) + 24.0,
         Ctl::Keys(keys) => keys.iter().map(|k| key_w(k) + 4.0).sum::<f64>() - 4.0,
         Ctl::Select { items, .. } => (items.iter().map(|i| text_w(i, &sans(12.0, false))).fold(0.0, f64::max) + 38.0).min(190.0),
@@ -531,6 +564,7 @@ fn block_h(b: &Block, w: f64, first: bool) -> f64 {
             items.len().div_ceil(cols) as f64 * (172.0 + GAP) - GAP
         }
         Block::Buttons(_) => 14.0 + 28.0 + 6.0,
+        Block::Identity { .. } => 24.0 + ID_BADGE + 12.0 + 26.0 + 24.0,
     }
 }
 
@@ -561,10 +595,12 @@ struct Row {
 }
 
 const ROW_CTL_H: f64 = 34.0;
+/// Room a row's chevron takes at its right end.
+const CHEVRON: f64 = 16.0;
 
 fn row(f: &Field, w: f64) -> Row {
     let lx = 12.0 + if f.dot.is_some() { 16.0 } else { 0.0 };
-    let tw: f64 = f.trailing.iter().map(|c| ctl_w(c) + 10.0).sum();
+    let tw: f64 = f.trailing.iter().map(|c| ctl_w(c) + 10.0).sum::<f64>() + if f.link.is_some() { CHEVRON } else { 0.0 };
     let side = w - lx - tw - 16.0;
     // Enough room for the label beside the controls: its own width, up to 150 pt.
     let need = text_w(&f.label, &sans(12.5, false)).min(150.0) + 8.0;
@@ -582,6 +618,12 @@ fn row(f: &Field, w: f64) -> Row {
     Row { h, stacked, lx, lw, sub }
 }
 
+/// The badge on the identity block.
+const ID_BADGE: f64 = 60.0;
+
+/// Where a one-column step's title and body start, past its number.
+const STEP_INDENT: f64 = 46.0;
+
 /// Steps side by side when there's room (about 180 pt each), otherwise one per row.
 /// Returns, per row, the steps in it and its height.
 fn step_rows(items: &[(String, String)], w: f64) -> Vec<(Vec<usize>, f64)> {
@@ -597,8 +639,10 @@ fn step_rows(items: &[(String, String)], w: f64) -> Vec<(Vec<usize>, f64)> {
         .collect::<Vec<_>>()
         .chunks(cols)
         .map(|c| {
-            let body = c.iter().map(|i| wrap(&items[*i].1, &sans(12.0, false), cw - 28.0).len()).max().unwrap_or(1);
-            (c.to_vec(), 64.0 + body as f64 * 17.0)
+            // One column: the number sits beside the title, so the body starts a line higher.
+            let (inset, top) = if cols == 1 { (STEP_INDENT + 14.0, 40.0) } else { (28.0, 64.0) };
+            let body = c.iter().map(|i| wrap(&items[*i].1, &sans(12.0, false), cw - inset).len()).max().unwrap_or(1);
+            (c.to_vec(), top + body as f64 * 17.0)
         })
         .collect()
 }
@@ -670,12 +714,26 @@ fn paint_block(b: &Block, x: f64, y: f64, w: f64, first: bool, hits: &mut Vec<Hi
                         cx += ctl_w(c) + 10.0;
                     }
                 } else {
-                    let mut rx = x + w - 12.0;
+                    let mut rx = x + w - 12.0 - if f.link.is_some() { CHEVRON } else { 0.0 };
                     for c in f.trailing.iter().rev() {
                         rx -= ctl_w(c);
                         paint_ctl(c, rx, cy, hits, press);
                         rx -= 10.0;
                     }
+                }
+                if let Some(tag) = f.link {
+                    // After the row's own controls, so a click on one of them still goes to it.
+                    let rr = nsrect(x + 1.0, fy + if i > 0 { 1.0 } else { 0.0 }, w - 2.0, r.h - 1.0);
+                    if press == Some(hits.len()) {
+                        fill(rr, 0xffffff, 0.04);
+                    }
+                    let (vx, vy) = (x + w - 16.0, fy + r.h / 2.0);
+                    let ch = NSBezierPath::new();
+                    ch.moveToPoint(NSPoint::new(vx - 2.0, vy - 4.0));
+                    ch.lineToPoint(NSPoint::new(vx + 2.0, vy));
+                    ch.lineToPoint(NSPoint::new(vx - 2.0, vy + 4.0));
+                    stroke_path(&ch, MUTED, 1.0, 1.5);
+                    hits.push(Hit { r: rr, tag, kind: HitKind::Value(0.0) });
                 }
                 fy += r.h;
             }
@@ -690,15 +748,18 @@ fn paint_block(b: &Block, x: f64, y: f64, w: f64, first: bool, hits: &mut Vec<Hi
                     let (i, (t, body)) = (*i, &items[*i]);
                     let (cx, y) = (x + k as f64 * (cw + GAP), ry);
                     panel(nsrect(cx, y, cw, h));
-                    let o = NSBezierPath::bezierPathWithOvalInRect(nsrect(cx + 14.0, y + 14.0, 22.0, 22.0));
+                    let o = NSBezierPath::bezierPathWithOvalInRect(nsrect(cx + 14.0, y + 12.0, 22.0, 22.0));
                     fill_path(&o, TEXT, 1.0);
                     let n = format!("{}", i + 1);
                     let f = sans(11.0, true);
-                    text(&n, cx + 25.0 - text_w(&n, &f) / 2.0, y + 17.0, &f, 0x151515, 1.0, 20.0);
-                    text(t, cx + 14.0, y + 42.0, &sans(12.5, true), TEXT, 1.0, cw - 28.0);
+                    text(&n, cx + 25.0 - text_w(&n, &f) / 2.0, y + 15.0, &f, 0x151515, 1.0, 20.0);
+                    // One column: title beside the number; several: under it.
+                    let (tx, ty) = if cols == 1 { (cx + STEP_INDENT, y + 14.0) } else { (cx + 14.0, y + 42.0) };
+                    let bw = cw - (tx - cx) - 14.0;
+                    text(t, tx, ty, &sans(12.5, true), TEXT, 1.0, bw);
                     let f = sans(12.0, false);
-                    for (j, l) in wrap(body, &f, cw - 28.0).iter().enumerate() {
-                        text(l, cx + 14.0, y + 60.0 + j as f64 * 17.0, &f, MUTED, 1.0, cw - 24.0);
+                    for (j, l) in wrap(body, &f, bw).iter().enumerate() {
+                        text(l, tx, ty + 18.0 + j as f64 * 17.0, &f, MUTED, 1.0, bw + 4.0);
                     }
                 }
                 ry += h + GAP;
@@ -727,9 +788,82 @@ fn paint_block(b: &Block, x: f64, y: f64, w: f64, first: bool, hits: &mut Vec<Hi
                 hits.push(Hit { r, tag: *tag, kind: HitKind::Value(i as f64) });
             }
         }
+        Block::Identity { name, symbol, color, picks, name_tag, symbol_tag, pick_tag, more_tag } => {
+            let (y, c) = (y + 12.0, *color);
+            panel(nsrect(x, y - 12.0, w, ID_BADGE + 12.0 + 26.0 + 24.0));
+            // The badge, as the canvas and the connection cards show it.
+            let b = nsrect(x + 14.0, y, ID_BADGE, ID_BADGE);
+            let p = rounded(b, ID_BADGE * 0.26);
+            fill_path(&p, c, 0.16);
+            stroke_path(&p, c, 0.5, 1.0);
+            let (mark, f, col) = match symbol.as_deref().filter(|s| !s.is_empty()) {
+                Some(sym) => (sym.to_string(), sans(30.0, false), TEXT),
+                None => (crate::arrange::initials(name), sans(22.0, true), c),
+            };
+            let h = f.font.ascender() - f.font.descender();
+            let mw = text_w(&mark, &f).min(ID_BADGE);
+            text(&mark, b.origin.x + (ID_BADGE - mw) / 2.0, b.origin.y + (ID_BADGE - h) / 2.0, &f, col, 1.0, ID_BADGE);
+            // Name, then the symbol choices under it.
+            let rx = x + 14.0 + ID_BADGE + 14.0;
+            let rw = (x + w - 14.0 - rx).max(60.0);
+            let nr = nsrect(rx, y + (ID_BADGE - 26.0) / 2.0, rw, 26.0);
+            let np = rounded(nr, 5.0);
+            fill_path(&np, CTL, 1.0);
+            stroke_path(&np, CTL_LINE, 1.0, 1.0);
+            hits.push(Hit { r: nr, tag: *name_tag, kind: HitKind::Input { text: name.clone(), placeholder: "Device name".into() } });
+            // The symbols, full width under the badge.
+            let (rx, rw) = (x + 14.0, w - 28.0);
+            let cy = y + ID_BADGE + 12.0 + 13.0;
+            let chip = 24.0;
+            let step = 28.0;
+            // Room for: initials, as many picks as fit, the "more" chip and the custom field.
+            let fit = (((rw - 34.0 + 4.0) / step).floor() as usize).saturating_sub(2).min(picks.len());
+            let current = symbol.as_deref().unwrap_or("");
+            let chip_at = |i: usize| nsrect(rx + i as f64 * step, cy - chip / 2.0, chip, chip);
+            let paint_chip = |r: NSRect, on: bool| {
+                let p = rounded(r, 6.0);
+                fill_path(&p, if on { 0x2e2614 } else { CTL }, 1.0);
+                stroke_path(&p, if on { AMBER } else { CTL_LINE }, 1.0, if on { 1.5 } else { 1.0 });
+            };
+            // Initials (no symbol).
+            let r0 = chip_at(0);
+            paint_chip(r0, current.is_empty());
+            let af = sans(10.5, true);
+            text("Aa", r0.origin.x + (chip - text_w("Aa", &af)) / 2.0, r0.origin.y + 5.0, &af, TEXT, 1.0, chip);
+            hits.push(Hit { r: r0, tag: *pick_tag, kind: HitKind::Value(0.0) });
+            for (i, e) in picks.iter().take(fit).enumerate() {
+                let r = chip_at(i + 1);
+                paint_chip(r, current == e.as_str());
+                let ef = sans(14.0, false);
+                text(e, r.origin.x + (chip - text_w(e, &ef)) / 2.0, r.origin.y + 3.0, &ef, TEXT, 1.0, chip);
+                hits.push(Hit { r, tag: *pick_tag, kind: HitKind::Value((i + 1) as f64) });
+            }
+            // Any other emoji: the picker types into a small field of its own.
+            let custom = !current.is_empty() && !picks.iter().take(fit).any(|e| e == current);
+            let rm = chip_at(fit + 1);
+            paint_chip(rm, false);
+            let mf = sans(12.0, true);
+            text("…", rm.origin.x + (chip - text_w("…", &mf)) / 2.0, rm.origin.y + 3.5, &mf, MUTED, 1.0, chip);
+            hits.push(Hit { r: rm, tag: *more_tag, kind: HitKind::Value(0.0) });
+            let ri = nsrect(rm.origin.x + step, cy - chip / 2.0, 34.0, chip);
+            paint_chip(ri, custom);
+            hits.push(Hit {
+                r: ri,
+                tag: *symbol_tag,
+                kind: HitKind::Input { text: if custom { current.to_string() } else { String::new() }, placeholder: "+".into() },
+            });
+        }
         Block::Buttons(ctls) => {
             let mut bx = x;
             for c in ctls {
+                if let Ctl::Emoji { items, selected, tag } = c
+                    && ctl_w(c) > w
+                {
+                    let step = (w + 4.0) / items.len().max(1) as f64;
+                    emoji_row(items, *selected, *tag, bx, y + 14.0 + 14.0, step, hits);
+                    bx += w + 8.0;
+                    continue;
+                }
                 paint_ctl(c, bx, y + 14.0 + 14.0, hits, press);
                 bx += ctl_w(c) + 8.0;
             }
@@ -790,6 +924,21 @@ fn preview(style: usize, r: NSRect, c: u32) {
     }
 }
 
+/// A row of symbol chips, `step` apart (narrower in a narrow pane so the row fits).
+fn emoji_row(items: &[String], selected: usize, tag: u32, x: f64, cy: f64, step: f64, hits: &mut Vec<Hit>) {
+    let cell = (step - 4.0).clamp(20.0, 24.0);
+    for (i, e) in items.iter().enumerate() {
+        let r = nsrect(x + i as f64 * step, cy - cell / 2.0, cell, cell);
+        let p = rounded(r, 6.0);
+        let on = i == selected;
+        fill_path(&p, if on { 0x2e2614 } else { CTL }, 1.0);
+        stroke_path(&p, if on { AMBER } else { CTL_LINE }, 1.0, if on { 1.5 } else { 1.0 });
+        let f = sans(cell * 0.58, false);
+        text(e, r.origin.x + (cell - text_w(e, &f)) / 2.0, r.origin.y + cell * 0.13, &f, TEXT, 1.0, cell);
+        hits.push(Hit { r, tag, kind: HitKind::Value(i as f64) });
+    }
+}
+
 /// Paint one control with its left edge at `x`, vertically centred on `cy`.
 fn paint_ctl(c: &Ctl, x: f64, cy: f64, hits: &mut Vec<Hit>, press: Option<usize>) {
     let pressed = |hits: &Vec<Hit>| press == Some(hits.len());
@@ -809,8 +958,16 @@ fn paint_ctl(c: &Ctl, x: f64, cy: f64, hits: &mut Vec<Hit>, press: Option<usize>
                 hits.push(Hit { r, tag: *tag, kind: HitKind::Value(if *on { 0.0 } else { 1.0 }) });
             }
         }
-        Ctl::Status { text: t, ok } => {
-            text(t, x, cy - 8.0, &sans(12.0, true), if *ok { OK } else { BAD }, 1.0, 200.0);
+        Ctl::Status { text: t, tone } => {
+            let c = tone.color();
+            let dot = NSBezierPath::bezierPathWithOvalInRect(nsrect(x, cy - 3.5, 7.0, 7.0));
+            if *tone == Tone::Quiet {
+                stroke_path(&NSBezierPath::bezierPathWithOvalInRect(nsrect(x + 0.5, cy - 3.0, 6.0, 6.0)), c, 1.0, 1.0);
+            } else {
+                fill_path(&dot, c, 1.0);
+            }
+            let fg = if *tone == Tone::Quiet { MUTED } else { c };
+            text(t, x + 13.0, cy - 8.0, &sans(12.0, true), fg, 1.0, 200.0);
         }
         Ctl::Button { title, tag, look } => {
             let w = ctl_w(c);
@@ -890,18 +1047,7 @@ fn paint_ctl(c: &Ctl, x: f64, cy: f64, hits: &mut Vec<Hit>, press: Option<usize>
             stroke_path(&p, CTL_LINE, 1.0, 1.0);
             hits.push(Hit { r, tag: *tag, kind: HitKind::Input { text: text.clone(), placeholder: placeholder.clone() } });
         }
-        Ctl::Emoji { items, selected, tag } => {
-            for (i, e) in items.iter().enumerate() {
-                let r = nsrect(x + i as f64 * 28.0, cy - 12.0, 24.0, 24.0);
-                let p = rounded(r, 6.0);
-                let on = i == *selected;
-                fill_path(&p, if on { 0x2e2614 } else { CTL }, 1.0);
-                stroke_path(&p, if on { AMBER } else { CTL_LINE }, 1.0, if on { 1.5 } else { 1.0 });
-                let f = sans(14.0, false);
-                text(e, r.origin.x + (24.0 - text_w(e, &f)) / 2.0, r.origin.y + 3.0, &f, TEXT, 1.0, 24.0);
-                hits.push(Hit { r, tag: *tag, kind: HitKind::Value(i as f64) });
-            }
-        }
+        Ctl::Emoji { items, selected, tag } => emoji_row(items, *selected, *tag, x, cy, 28.0, hits),
         Ctl::Swatches { colors, selected, tag } => {
             for (i, col) in colors.iter().enumerate() {
                 let sx = x + i as f64 * 32.0;

@@ -149,7 +149,12 @@ define_class!(
                 _ => "unknown",
             };
             self.emit(PeripheralEvent::State(name));
-            if st == CBManagerState::PoweredOn {
+            if st == CBManagerState::PoweredOn && std::env::var("ONECURSOR_NO_RADIO").is_ok() {
+                // Development aid: a copy taking pictures of the window stays off the air,
+                // so it never competes with the copy that is running the user's devices.
+                self.emit(PeripheralEvent::State("poweredOn"));
+                self.emit(PeripheralEvent::ClassicLog("radio off (ONECURSOR_NO_RADIO): not advertising".into()));
+            } else if st == CBManagerState::PoweredOn {
                 self.publish(manager);
             } else {
                 // Bluetooth off/reset (toggle, sleep/wake): CoreBluetooth discards our
@@ -539,6 +544,9 @@ impl Delegate {
     /// offering the device. The 16-bit HID UUID costs 4 bytes. If macOS refuses it,
     /// fall back to the 128-bit form with a name trimmed to fit.
     fn start_advertising(&self, manager: &CBPeripheralManager) {
+        if std::env::var_os("ONECURSOR_NO_RADIO").is_some() {
+            return;
+        }
         let (attempt, full_name) = {
             let s = self.ivars().state.borrow();
             (s.adv_attempt, s.cfg.local_name.clone())

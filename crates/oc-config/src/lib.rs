@@ -197,6 +197,15 @@ impl Device {
             DeviceKind::Computer => 2600.0,
             _ => 1400.0,
         };
+        // Relative devices: a generous guess at the screen in HID counts, so the
+        // pointer estimate reaches a side no sooner than the real pointer does.
+        let (w, h) = match self.kind {
+            DeviceKind::Computer => (2600.0, 1600.0),
+            DeviceKind::AndroidTv => (2600.0, 1500.0),
+            DeviceKind::AndroidTablet => (1700.0, 2600.0),
+            _ => (1300.0, 2800.0),
+        };
+        t.rel_size = if self.landscape { (h, w) } else { (w, h) };
         t.tv_buttons = self.kind == DeviceKind::AndroidTv;
         t.span = (self.span[0], self.span[1]);
         t.parent = self.parent;
@@ -205,6 +214,17 @@ impl Device {
 
     pub fn is_ios(&self) -> bool {
         matches!(self.kind, DeviceKind::Iphone | DeviceKind::Ipad)
+    }
+
+    /// Another device can sit beside this one, the pointer crossing between them:
+    /// everything with a pointer (exact on iPhone/iPad, estimated elsewhere), not a TV
+    /// steered by D-pad and not a device of unknown kind.
+    pub fn leads_on(&self) -> bool {
+        match self.kind {
+            DeviceKind::Unknown => false,
+            DeviceKind::AndroidTv => self.tv_control == TvControl::Pointer,
+            _ => true,
+        }
     }
 
     /// The name as lists and menus show it: with the user's symbol in front, if any.
@@ -306,11 +326,30 @@ pub struct Feedback {
     pub intensity: f64,
     pub sound: bool,
     pub haptic: bool,
+    /// Animate in each device's own colour (its colour on the canvas) instead of `accent`.
+    #[serde(default)]
+    pub device_colour: bool,
+    /// A card at the device's edge when it connects or disconnects.
+    #[serde(default = "yes")]
+    pub connect_cards: bool,
+    /// A sound when a device connects.
+    #[serde(default = "yes")]
+    pub connect_sound: bool,
 }
 
 impl Default for Feedback {
     fn default() -> Self {
-        Self { glow: true, animation: Animation::default(), accent: Accent::default(), intensity: 1.0, sound: true, haptic: true }
+        Self {
+            glow: true,
+            animation: Animation::default(),
+            accent: Accent::default(),
+            intensity: 1.0,
+            sound: true,
+            haptic: true,
+            device_colour: false,
+            connect_cards: true,
+            connect_sound: true,
+        }
     }
 }
 
@@ -547,7 +586,7 @@ impl Settings {
     pub fn attach_candidates(&self, id: TargetId) -> Vec<TargetId> {
         self.devices
             .iter()
-            .filter(|p| p.id != id && p.is_ios() && !self.descends_from(p.id, id))
+            .filter(|p| p.id != id && p.leads_on() && !self.descends_from(p.id, id))
             .map(|p| p.id)
             .collect()
     }
@@ -570,7 +609,7 @@ impl Settings {
     fn valid_parent(&self, d: &Device) -> Option<TargetId> {
         let p = d.parent?;
         let pd = self.by_id(p)?;
-        (p != d.id && pd.is_ios() && !self.descends_from(p, d.id)).then_some(p)
+        (p != d.id && pd.leads_on() && !self.descends_from(p, d.id)).then_some(p)
     }
 
     /// Name and kind learned from the Mac's Bluetooth list ("Redmi 13C 5G", Android phone).
@@ -606,7 +645,7 @@ impl Settings {
                 d.name = n;
             }
         }
-        if !matches!(kind, DeviceKind::Iphone | DeviceKind::Ipad) {
+        if !self.by_id(id).is_some_and(Device::leads_on) {
             self.detach_children(id);
         }
     }
@@ -772,14 +811,16 @@ mod tests {
     }
 
     #[test]
-    fn parents_must_be_ios_and_never_circular() {
+    fn parents_need_a_pointer_and_are_never_circular() {
         let mut s = three_ios();
         assert!(s.set_parent(2, Some(1)));
         assert!(s.set_parent(3, Some(2)));
         assert!(!s.set_parent(1, Some(3)), "1 → 3 → 2 → 1 would be a loop");
         assert!(!s.set_parent(1, Some(1)));
         s.set_kind(2, DeviceKind::Android);
-        assert_eq!(s.by_id(3).unwrap().parent, None, "an Android can't lead onward: its children return to the Mac");
+        assert_eq!(s.by_id(3).unwrap().parent, Some(2), "an Android phone leads on too (from an estimate)");
+        s.set_kind(2, DeviceKind::Unknown);
+        assert_eq!(s.by_id(3).unwrap().parent, None, "a device of unknown kind can't: its children return to the Mac");
         assert!(!s.set_parent(3, Some(2)));
         s.forget(1);
         assert_eq!(s.by_id(2).unwrap().parent, None, "forgetting a parent frees its children");

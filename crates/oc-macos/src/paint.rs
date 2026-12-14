@@ -3,7 +3,6 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
     NSForegroundColorAttributeName, NSKernAttributeName, NSStringDrawing,
@@ -113,17 +112,4 @@ pub(crate) fn text(s: &str, x: f64, y: f64, f: &Font, c: u32, a: f64, max_w: f64
 pub(crate) fn text_centered(s: &str, cx: f64, y: f64, f: &Font, c: u32, a: f64, max_w: f64) {
     let w = text_w(s, f).min(max_w);
     text(s, cx - w / 2.0, y, f, c, a, max_w);
-}
-
-/// Text rotated to read bottom-to-top, ending just above (x, y) — for the left ruler.
-pub(crate) fn vertical_text(s: &str, x: f64, y: f64, f: &Font) {
-    unsafe {
-        let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
-        let t: Retained<AnyObject> = msg_send![class!(NSAffineTransform), transform];
-        let _: () = msg_send![&*t, translateXBy: x, yBy: y];
-        let _: () = msg_send![&*t, rotateByDegrees: -90.0f64];
-        let _: () = msg_send![&*t, concat];
-        ns(s).drawAtPoint_withAttributes(NSPoint::new(0.0, 0.0), Some(&attrs(f, MUTED, 1.0)));
-        let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
-    }
 }

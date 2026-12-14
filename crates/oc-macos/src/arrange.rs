@@ -97,9 +97,9 @@ impl Page {
         match self {
             Page::Arrange => "Put each device where it really sits. The pointer crosses where they touch.",
             Page::Devices => "Everything paired with this Mac.",
-            Page::Feedback => "What you see, hear and feel when the pointer crosses.",
+            Page::Feedback => "What you see, hear and feel as you move between devices.",
             Page::Shortcuts => "Move between screens without an edge.",
-            Page::General => "Permissions, startup and resource use.",
+            Page::General => "Permissions, startup and troubleshooting.",
         }
     }
 }
@@ -108,7 +108,11 @@ impl Page {
 #[derive(Clone, Debug, Default)]
 pub struct Meter {
     pub bluetooth: bool,
+    pub paused: bool,
     pub connected: usize,
+    /// Devices added, connected or not.
+    pub total: usize,
+    /// Shown while the pointer rests on the status card.
     pub memory: String,
     pub cpu: String,
 }
@@ -420,7 +424,6 @@ fn shaken(width: f64) -> f64 {
 
 // ───────────── Canvas ─────────────
 
-const RULER: f64 = 20.0;
 const STATUS: f64 = 26.0;
 
 #[derive(Clone, Copy)]
@@ -644,12 +647,10 @@ define_class!(
     }
 );
 
-/// Rulers and the status bar: small views of their own, so moving the mouse
-/// repaints a few thousand pixels instead of the whole canvas.
+/// The status bar: a small view of its own, so moving the mouse repaints a few
+/// thousand pixels instead of the whole canvas.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Strip {
-    Top,
-    Left,
     Status,
 }
 
@@ -686,8 +687,6 @@ define_class!(
             let xf = st.xf(stage);
             let b = self.bounds();
             match self.ivars().kind {
-                Strip::Top => top_ruler(b.size.width, stage, &xf, st.hover),
-                Strip::Left => left_ruler(b.size.height, stage, &xf, st.hover),
                 Strip::Status => status(b.size.width, &st, &xf),
             }
         }
@@ -744,7 +743,7 @@ define_class!(
                         beam(&xf, p, t.edge, device_color(index(t.id)), 0.07);
                         portal(&xf, p.portal, device_color(index(t.id)), false);
                     }
-                    tile(&xf, p.rect, t, index(t.id) + 1, device_color(index(t.id)), t.id == d.id, 0.94);
+                    let _ = tile(&xf, p.rect, t, device_color(index(t.id)), t.id == d.id, 0.94);
                 }
             }
         }
@@ -786,7 +785,7 @@ impl CanvasView {
         let ghost = GhostView::new(mtm, &this);
         this.addSubview(&ghost);
         *this.ivars().ghost.borrow_mut() = Some(ghost);
-        let strips: Vec<_> = [Strip::Top, Strip::Left, Strip::Status].into_iter().map(|k| StripView::new(mtm, k, &this)).collect();
+        let strips: Vec<_> = [Strip::Status].into_iter().map(|k| StripView::new(mtm, k, &this)).collect();
         for s in &strips {
             this.addSubview(s);
         }
@@ -799,8 +798,6 @@ impl CanvasView {
         let b = self.bounds();
         for s in self.ivars().strips.borrow().iter() {
             s.setFrame(match s.ivars().kind {
-                Strip::Top => nsrect(0.0, 0.0, b.size.width, RULER),
-                Strip::Left => nsrect(0.0, 0.0, RULER, (b.size.height - STATUS).max(RULER)),
                 Strip::Status => nsrect(0.0, b.size.height - STATUS, b.size.width, STATUS),
             });
             s.setNeedsDisplay(true);
@@ -903,7 +900,7 @@ impl CanvasView {
 
     fn stage(&self) -> NSRect {
         let b = self.bounds();
-        nsrect(RULER, RULER, (b.size.width - RULER).max(1.0), (b.size.height - RULER - STATUS).max(1.0))
+        nsrect(0.0, 0.0, b.size.width.max(1.0), (b.size.height - STATUS).max(1.0))
     }
 
     fn set(&self, displays: Vec<Display>, tiles: Vec<Tile>, selected: Option<u32>, hidden: usize) {
@@ -926,22 +923,19 @@ impl CanvasView {
         let xf = st.xf(stage);
         let desk = st.desk();
 
-        // Stage and hairline grid.
+        // Stage and a quiet dot grid: a surface to arrange on, not a drawing board.
         fill(stage, 0x111111, 1.0);
         let grid = NSBezierPath::new();
-        let mut x = stage.origin.x + 20.0;
-        while x < stage.origin.x + stage.size.width {
-            grid.moveToPoint(NSPoint::new(x.floor() + 0.5, stage.origin.y));
-            grid.lineToPoint(NSPoint::new(x.floor() + 0.5, stage.origin.y + stage.size.height));
-            x += 20.0;
-        }
-        let mut y = stage.origin.y + 20.0;
+        let mut y = stage.origin.y + 12.0;
         while y < stage.origin.y + stage.size.height {
-            grid.moveToPoint(NSPoint::new(stage.origin.x, y.floor() + 0.5));
-            grid.lineToPoint(NSPoint::new(stage.origin.x + stage.size.width, y.floor() + 0.5));
-            y += 20.0;
+            let mut x = stage.origin.x + 12.0;
+            while x < stage.origin.x + stage.size.width {
+                grid.appendBezierPathWithRect(nsrect(x.floor(), y.floor(), 1.5, 1.5));
+                x += 24.0;
+            }
+            y += 24.0;
         }
-        stroke_path(&grid, 0x1b1b1b, 1.0, 1.0);
+        fill_path(&grid, 0x2a2a2a, 1.0);
 
         let placed = st.placed();
         let index = |id: u32| st.tiles.iter().position(|t| t.id == id).unwrap_or(0);
@@ -984,10 +978,44 @@ impl CanvasView {
             }
         }
 
-        // Devices at rest.
+        // Devices at rest. A name that doesn't fit inside its tile goes under it, below
+        // the colour tab, wherever that doesn't run into another device or a display.
+        let mut unnamed = Vec::new();
         for t in st.tiles.iter().filter(|t| !moving(t.id)) {
-            if let Some(p) = placed.get(&t.id) {
-                tile(&xf, p.rect, t, index(t.id) + 1, color(t.id), st.selected == Some(t.id), 1.0);
+            if let Some(p) = placed.get(&t.id)
+                && !tile(&xf, p.rect, t, color(t.id), st.selected == Some(t.id), 1.0)
+            {
+                unnamed.push((t, xf.rect(p.rect)));
+            }
+        }
+        let blocks: Vec<NSRect> = placed
+            .iter()
+            .filter(|(id, _)| !moving(**id))
+            .map(|(_, p)| xf.rect(p.rect))
+            .chain(st.displays.iter().map(|d| xf.rect(d.r)))
+            .collect();
+        let cf = sans(10.5, true);
+        for (t, r) in unnamed {
+            let w = text_w(&t.name, &cf).min(r.size.width * 3.0);
+            let y = r.origin.y + r.size.height + 13.0;
+            let overlaps = |cap: &NSRect, b: &NSRect| {
+                cap.origin.x < b.origin.x + b.size.width
+                    && b.origin.x < cap.origin.x + cap.size.width
+                    && cap.origin.y < b.origin.y + b.size.height
+                    && b.origin.y < cap.origin.y + cap.size.height
+            };
+            // Centred under the tile, else flush with its right or left side.
+            let spot = [r.origin.x + (r.size.width - w) / 2.0, r.origin.x + r.size.width - w, r.origin.x]
+                .into_iter()
+                .map(|x| nsrect(x, y, w, 14.0))
+                .find(|cap| {
+                    !blocks.iter().any(|b| overlaps(cap, b))
+                        && cap.origin.x >= stage.origin.x
+                        && cap.origin.x + w <= stage.origin.x + stage.size.width
+                        && y + 14.0 < stage.origin.y + stage.size.height
+                });
+            if let Some(cap) = spot {
+                text(&t.name, cap.origin.x, cap.origin.y, &cf, TEXT2, 1.0, w + 1.0);
             }
         }
 
@@ -1028,45 +1056,51 @@ fn place_words(tiles: &[Tile], parent: Option<u32>, side: Side, span: (f64, f64)
     format!("{place} · {}", span_word(side, span))
 }
 
-fn status(width: f64, st: &CanvasState, xf: &Xf) {
-    let b = nsrect(0.0, 0.0, width, STATUS);
-    let y0 = 0.0;
-    fill(nsrect(0.0, y0, b.size.width, STATUS), 0x121212, 1.0);
-    fill(nsrect(0.0, y0, b.size.width, 1.0), LINE, 1.0);
-    let f = mono(10.0, false);
+fn status(width: f64, st: &CanvasState, _xf: &Xf) {
+    fill(nsrect(0.0, 0.0, width, STATUS), 0x121212, 1.0);
+    fill(nsrect(0.0, 0.0, width, 1.0), LINE, 1.0);
     let sf = sans(11.5, false);
     let sb = sans(11.5, true);
-    let ty = y0 + 6.0;
+    let ty = 6.0;
     let mut x = 12.0;
-    let busy = st.drag.is_some() || st.selected.is_some_and(|id| st.tiles.iter().any(|t| t.id == id));
     let plural = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
-    let (nd, nt, nc) = (st.displays.len(), st.tiles.len(), st.tiles.iter().filter(|t| t.connected).count());
-    for (value, label) in if busy { vec![] } else { vec![
-        (nd, plural(nd, "display", "displays")),
-        (nt, plural(nt, "device", "devices")),
-        (nc, "connected"),
-        (st.hidden, "hidden"),
-    ].into_iter().filter(|(n, l)| *n > 0 || *l != "hidden").collect::<Vec<_>>() } {
-        x += text(&value.to_string(), x, ty, &sb, TEXT, 1.0, 400.0) + 4.0;
-        x += text(label, x, ty, &sf, MUTED, 1.0, 400.0) + 16.0;
-    }
-    let right = match st.hover {
-        Some((wx, wy)) => format!("x {wx:>5.0}   y {wy:>5.0}   scale 1:{:.0}", 1.0 / xf.s),
-        None => format!("x     —   y     —   scale 1:{:.0}", 1.0 / xf.s),
+    let (nt, nc) = (st.tiles.len(), st.tiles.iter().filter(|t| t.connected).count());
+    let hovered = st.hover.and_then(|h| {
+        let placed = st.placed();
+        st.tiles.iter().find(|t| placed.get(&t.id).is_some_and(|p| contains(p.rect, h)))
+    });
+    // What the bar says: the drop spot while dragging, else the device under the
+    // pointer or the one selected, else the counts and a hint.
+    let line: Option<(String, u32, bool)> = if let Some(d) = &st.drag {
+        Some(match &d.cand {
+            None => ("No spot here".to_string(), MUTED, true),
+            Some(c) => (
+                format!("Drop: {}  ·  shake for {}", place_words(&st.tiles, c.parent, c.side, c.span), if d.width > 0.9 { "half an edge" } else { "the whole edge" }),
+                AMBER,
+                true,
+            ),
+        })
+    } else {
+        hovered.or_else(|| st.selected.and_then(|id| st.tiles.iter().find(|t| t.id == id))).map(|t| {
+            (format!("{}  ·  {}  ·  {}", t.name, tile_state(t).0, place_words(&st.tiles, t.parent, t.edge, t.span)), TEXT2, false)
+        })
     };
-    let rw = text_w(&right, &f);
-    let room = b.size.width - x - rw - 36.0;
-    if let Some(d) = &st.drag {
-        let label = match &d.cand {
-            None => "No spot here".to_string(),
-            Some(c) => format!("Drop on: {}  ·  shake for {}", place_words(&st.tiles, c.parent, c.side, c.span), if d.width > 0.9 { "half" } else { "whole edge" }),
-        };
-        text(&label, x, ty, &sb, AMBER, 1.0, room);
-    } else if let Some(t) = st.selected.and_then(|id| st.tiles.iter().find(|t| t.id == id)) {
-        let s = format!("{} · {}", t.name, place_words(&st.tiles, t.parent, t.edge, t.span));
-        text(&s, x, ty, &sf, MUTED, 1.0, room);
+    if let Some((msg, c, bold)) = line {
+        text(&msg, x, ty, if bold { &sb } else { &sf }, c, 1.0, width - 24.0);
+        return;
     }
-    text(&right, b.size.width - rw - 12.0, ty + 1.0, &f, MUTED, 1.0, 400.0);
+    for (value, label) in [(nc, "connected"), (nt, plural(nt, "device", "devices")), (st.hidden, "hidden")] {
+        if label == "hidden" && value == 0 {
+            continue;
+        }
+        x += text(&value.to_string(), x, ty, &sb, TEXT, 1.0, 400.0) + 4.0;
+        x += text(label, x, ty, &sf, MUTED, 1.0, 400.0) + 14.0;
+    }
+    let hint = "Drop a device beside another to chain them · shake while dragging for half an edge";
+    let hw = text_w(hint, &sf);
+    if width - x - 12.0 >= hw {
+        text(hint, width - hw - 12.0, ty, &sf, MUTED, 1.0, hw + 2.0);
+    }
 }
 
 /// Faint fan from the covered part of the edge to the device's facing side.
@@ -1104,7 +1138,8 @@ fn portal(xf: &Xf, seg: [(f64, f64); 2], c: u32, dim: bool) {
     line(x0, y0, x1, y1, c, a, 2.0);
 }
 
-fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64) {
+/// Returns false when the name did not fit inside (the caller may caption it).
+fn tile(xf: &Xf, r: Rect, t: &Tile, c: u32, selected: bool, alpha: f64) -> bool {
     let full = xf.rect(r);
     // A laptop is its lid (the screen) over a wider, thin keyboard deck.
     let (r, deck) = if t.shape == Shape::Laptop {
@@ -1200,123 +1235,102 @@ fn tile(xf: &Xf, r: Rect, t: &Tile, n: usize, c: u32, selected: bool, alpha: f64
         }
         _ => {}
     }
-    // D1 tag, name, kind, connection LED, colour tab.
-    text(&format!("D{n}"), r.origin.x + 8.0, r.origin.y + 6.0, &mono(10.0, true), c, alpha, 40.0);
+    // Monogram badge, name and state, centred; a state light in the corner.
     let cx = r.origin.x + r.size.width / 2.0;
-    let cy = r.origin.y + r.size.height / 2.0;
-    let mw = r.size.width - 6.0;
-    // Symbol, name, kind (unless the name already says it or the tile is narrow), state.
-    // Never below 10 pt: on a narrow tile the name shrinks first, then lines drop out.
-    let nf = [sans(12.0, true), sans(11.0, true), sans(10.0, true)].into_iter().find(|f| text_w(&t.name, f) <= mw).unwrap_or(sans(10.0, true));
-    let show_kind = !t.kind.eq_ignore_ascii_case(&t.name) && text_w(&t.kind, &sans(10.5, false)) <= mw;
-    let state = if t.active { "Live" } else if t.connected { "Connected" } else { "Offline" };
-    let sf = [sans(10.5, true), sans(10.0, true)].into_iter().find(|f| text_w(state, f) <= mw);
-    let mut sym = t.symbol.as_deref().filter(|_| short > 44.0);
-    let sym_size = (short * 0.2).clamp(16.0, 30.0);
-    // Height below the D-number tag; on a short tile drop the symbol, then the kind,
-    // then the state, so nothing runs into the tag.
-    let avail = r.size.height - 24.0;
-    let (mut show_kind, mut sf) = (show_kind, sf);
-    let need = |sym: bool, kind: bool, state: bool| {
-        (if sym { sym_size + 8.0 } else { 0.0 }) + 15.0 * (1 + usize::from(kind) + usize::from(state)) as f64 + 2.0
-    };
-    if need(sym.is_some(), show_kind, sf.is_some()) > avail {
-        sym = None;
+    let mw = r.size.width - 10.0;
+    let (state, state_c) = tile_state(t);
+    // The name on one line, or on two at a word break; never cut short. When it
+    // can't fit, the badge carries the initials and the status bar the full name.
+    let name_lines: Option<(Vec<String>, Font)> = [12.0, 11.0, 10.0].into_iter().find_map(|sz| {
+        let f = sans(sz, true);
+        if text_w(&t.name, &f) <= mw {
+            return Some((vec![t.name.clone()], f));
+        }
+        let (a, b) = t.name.split_once(' ')?;
+        (text_w(a, &f) <= mw && text_w(b, &f) <= mw).then(|| (vec![a.to_string(), b.to_string()], f))
+    });
+    let state_f = sans(10.5, true);
+    let state_fits = text_w(state, &state_f) <= mw;
+    let avail = r.size.height - 14.0;
+    let full_badge = (short * 0.34).clamp(18.0, 36.0).min(r.size.width - 12.0);
+    let name_h = name_lines.as_ref().map_or(0.0, |(l, _)| 15.0 * l.len() as f64);
+    // What fits, most first. The name is what identifies a device, so it goes last:
+    // the badge drops first, then the state. A name too wide for the tile leaves the
+    // badge, with initials (a symbol alone says nothing about which device it is).
+    let need = |b: f64, n: bool, st: bool| b + if b > 0.0 && n { 6.0 } else { 0.0 } + if n { name_h } else { 0.0 } + if st { 15.0 } else { 0.0 };
+    let options: [(f64, bool, bool); 6] = [
+        (full_badge, true, true),
+        (0.0, true, true),
+        (0.0, true, false),
+        (full_badge, false, true),
+        (full_badge.min(avail - 4.0), false, false),
+        (0.0, false, false),
+    ];
+    let (badge, show_name, show_state) = options
+        .into_iter()
+        .filter(|(_, n, st)| (!n || name_lines.is_some()) && (!st || state_fits))
+        .find(|(b, n, st)| (*b == 0.0 || *b >= 14.0) && need(*b, *n, *st) <= avail)
+        .unwrap_or((0.0, false, false));
+    let block = need(badge, show_name, show_state);
+    let mut y = r.origin.y + 3.0 + (r.size.height - block) / 2.0;
+    if badge > 0.0 {
+        monogram(nsrect(cx - badge / 2.0, y, badge, badge), t, c, alpha, name_lines.is_none());
+        y += badge + 6.0;
     }
-    if need(false, show_kind, sf.is_some()) > avail {
-        show_kind = false;
+    if show_name && let Some((lines, f)) = &name_lines {
+        for l in lines {
+            text_centered(l, cx, y, f, TEXT, alpha, mw);
+            y += 15.0;
+        }
     }
-    if need(false, false, sf.is_some()) > avail {
-        sf = None;
+    if show_state {
+        text_centered(state, cx, y + 1.0, &state_f, state_c, alpha, mw);
     }
-    let block = need(sym.is_some(), show_kind, sf.is_some());
-    let cy = (r.origin.y + 18.0 + avail / 2.0).max(cy);
-    let top = cy - block / 2.0 + sym.map_or(0.0, |_| sym_size + 8.0);
-    if let Some(s) = sym {
-        text_centered(s, cx, top - sym_size - 8.0, &sans(sym_size, false), TEXT, alpha, mw);
+    let led = NSBezierPath::bezierPathWithOvalInRect(nsrect(r.origin.x + r.size.width - 12.0, r.origin.y + 7.0, 6.0, 6.0));
+    if t.connected {
+        fill_path(&led, state_c, alpha);
+    } else {
+        stroke_path(&led, FAINT, alpha, 1.0);
     }
-    text_centered(&t.name, cx, top, &nf, TEXT, alpha, mw);
-    let mut y = top + 17.0;
-    if show_kind {
-        text_centered(&t.kind, cx, y, &sans(10.5, false), MUTED, alpha, mw);
-        y += 15.0;
-    }
-    if let Some(sf) = sf {
-        text_centered(state, cx, y, &sf, if t.connected { OK } else { MUTED }, alpha, mw);
-    }
-    let led = NSBezierPath::bezierPathWithOvalInRect(nsrect(r.origin.x + r.size.width - 13.0, r.origin.y + r.size.height - 13.0, 6.0, 6.0));
-    fill_path(&led, if t.connected { OK } else { FAINT }, alpha);
     fill(nsrect(cx - 9.0, full.origin.y + full.size.height + 6.0, 18.0, 3.0), c, alpha);
+    show_name
 }
 
-fn ruler_step(s: f64) -> f64 {
-    [50.0, 100.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0].into_iter().find(|st| st * s >= 64.0).unwrap_or(10000.0)
-}
-
-fn top_ruler(w: f64, stage: NSRect, xf: &Xf, hover: Option<(f64, f64)>) {
-    let f = mono(10.0, false);
-    let minor = ruler_step(xf.s) / 5.0;
-    fill(nsrect(0.0, 0.0, w, RULER), 0x121212, 1.0);
-    fill(nsrect(0.0, RULER - 1.0, w, 1.0), 0x262626, 1.0);
-    let (w0, _) = xf.world(NSPoint::new(stage.origin.x, 0.0));
-    let (w1, _) = xf.world(NSPoint::new(stage.origin.x + stage.size.width, 0.0));
-    let mut k = (w0 / minor).floor() as i64;
-    while (k as f64) * minor <= w1 {
-        let wx = k as f64 * minor;
-        let (sx, _) = xf.pt(wx, 0.0);
-        if sx >= stage.origin.x {
-            let major = k % 5 == 0;
-            let h = if major { 8.0 } else { 4.0 };
-            fill(nsrect(sx.floor(), RULER - h, 1.0, h), if major { 0x555555 } else { 0x333333 }, 1.0);
-            if major {
-                let label = format!("{wx:.0}");
-                if sx + 3.0 + text_w(&label, &f) < stage.origin.x + stage.size.width - 2.0 {
-                    text(&label, sx + 3.0, 2.0, &f, MUTED, 1.0, 60.0);
-                }
-            }
-        }
-        k += 1;
-    }
-    if let Some((wx, wy)) = hover {
-        let (sx, _) = xf.pt(wx, wy);
-        if sx >= stage.origin.x {
-            fill(nsrect(sx.floor(), 0.0, 1.0, RULER), AMBER, 1.0);
-        }
+/// The one word a device's state reads as, and its colour (the same rule as the
+/// status dots on every page: amber in use, green connected, grey offline).
+fn tile_state(t: &Tile) -> (&'static str, u32) {
+    if t.active {
+        ("In use", AMBER)
+    } else if t.connected {
+        ("Connected", OK)
+    } else {
+        ("Offline", MUTED)
     }
 }
 
-fn left_ruler(h: f64, stage: NSRect, xf: &Xf, hover: Option<(f64, f64)>) {
-    let f = mono(10.0, false);
-    let minor = ruler_step(xf.s) / 5.0;
-    fill(nsrect(0.0, 0.0, RULER, h), 0x121212, 1.0);
-    fill(nsrect(RULER - 1.0, 0.0, 1.0, h), 0x262626, 1.0);
-    let (_, h0) = xf.world(NSPoint::new(0.0, stage.origin.y));
-    let (_, h1) = xf.world(NSPoint::new(0.0, stage.origin.y + stage.size.height));
-    let mut k = (h0 / minor).floor() as i64;
-    while (k as f64) * minor <= h1 {
-        let wy = k as f64 * minor;
-        let (_, sy) = xf.pt(0.0, wy);
-        if sy >= stage.origin.y && sy <= stage.origin.y + stage.size.height {
-            let major = k % 5 == 0;
-            let w = if major { 8.0 } else { 4.0 };
-            fill(nsrect(RULER - w, sy.floor(), w, 1.0), if major { 0x555555 } else { 0x333333 }, 1.0);
-            let label = format!("{wy:.0}");
-            if major && sy - 3.0 - text_w(&label, &f) > stage.origin.y {
-                vertical_text(&label, 2.0, sy - 3.0, &f);
-            }
-        }
-        k += 1;
+/// "Work laptop" → "WL", "iPhone" → "iP": what a badge shows without a symbol.
+pub(crate) fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().filter(|w| w.chars().next().is_some_and(char::is_alphanumeric)).collect();
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => one.chars().take(2).collect(),
+        [a, b, ..] => [a, b].iter().filter_map(|w| w.chars().next()).flat_map(char::to_uppercase).collect(),
     }
-    // Corner square where the rulers meet.
-    fill(nsrect(0.0, 0.0, RULER, RULER), 0x121212, 1.0);
-    fill(nsrect(RULER - 1.0, 0.0, 1.0, RULER), 0x262626, 1.0);
-    fill(nsrect(0.0, RULER - 1.0, RULER, 1.0), 0x262626, 1.0);
-    if let Some((wx, wy)) = hover {
-        let (_, sy) = xf.pt(wx, wy);
-        if sy >= stage.origin.y && sy <= stage.origin.y + stage.size.height {
-            fill(nsrect(0.0, sy.floor(), RULER, 1.0), AMBER, 1.0);
-        }
-    }
+}
+
+/// A rounded square in the device's colour with its symbol, or its initials.
+/// `initials_only`: the tile has no room for the name, so the badge must say who it is.
+fn monogram(r: NSRect, t: &Tile, c: u32, alpha: f64, initials_only: bool) {
+    let side = r.size.width;
+    let p = rounded(r, side * 0.28);
+    fill_path(&p, c, 0.16 * alpha);
+    stroke_path(&p, c, 0.45 * alpha, 1.0);
+    let (s, f, col) = match t.symbol.as_ref().filter(|_| !initials_only) {
+        Some(sym) => (sym.clone(), sans(side * 0.55, false), TEXT),
+        None => (initials(&t.name), sans(side * 0.4, true), c),
+    };
+    let h = f.font.ascender() - f.font.descender();
+    text_centered(&s, r.origin.x + side / 2.0, r.origin.y + (side - h) / 2.0, &f, col, alpha, side);
 }
 
 // ───────────── Sidebar ─────────────
@@ -1328,6 +1342,8 @@ pub struct SideIvars {
     /// Icons only (narrow window); the page names then show as tooltips.
     compact: Cell<bool>,
     tips: RefCell<Vec<Retained<objc2_foundation::NSString>>>,
+    /// The pointer is over the status card: it opens to show resource use.
+    hover: Cell<bool>,
 }
 
 const NAV_TOP: f64 = 104.0;
@@ -1368,6 +1384,17 @@ define_class!(
             }
         }
 
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, e: &NSEvent) {
+            let p = self.convertPoint_fromView(e.locationInWindow(), None);
+            self.set_hover(inside_rect(self.card_rect(), p));
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &NSEvent) {
+            self.set_hover(false);
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             self.draw();
@@ -1375,7 +1402,28 @@ define_class!(
     }
 );
 
+fn inside_rect(r: NSRect, p: NSPoint) -> bool {
+    p.x >= r.origin.x && p.x <= r.origin.x + r.size.width && p.y >= r.origin.y && p.y <= r.origin.y + r.size.height
+}
+
 impl SidebarView {
+    /// The status card at the bottom: two lines at rest, resource use under the pointer.
+    fn card_rect(&self) -> NSRect {
+        let b = self.bounds();
+        if self.ivars().compact.get() {
+            let h = if self.ivars().hover.get() { 118.0 } else { 44.0 };
+            return nsrect(10.0, b.size.height - h - 14.0, b.size.width - 20.0, h);
+        }
+        let h = if self.ivars().hover.get() { 112.0 } else { 60.0 };
+        nsrect(12.0, b.size.height - h - 14.0, b.size.width - 24.0, h)
+    }
+
+    fn set_hover(&self, on: bool) {
+        if self.ivars().hover.replace(on) != on {
+            self.setNeedsDisplay(true);
+        }
+    }
+
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(SideIvars {
             page: Cell::new(Page::Arrange),
@@ -1383,8 +1431,18 @@ impl SidebarView {
             emit: RefCell::new(None),
             compact: Cell::new(false),
             tips: RefCell::new(Vec::new()),
+            hover: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: nsrect(0.0, 0.0, SIDEBAR, 600.0)] };
+        let opts = NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::MouseEnteredAndExited
+            | NSTrackingAreaOptions::ActiveInActiveApp
+            | NSTrackingAreaOptions::InVisibleRect;
+        let owner: &AnyObject = &this;
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(objc2::AllocAnyThread::alloc(), NSRect::ZERO, opts, Some(owner), None)
+        };
+        this.addTrackingArea(&area);
         this
     }
 
@@ -1438,36 +1496,61 @@ impl SidebarView {
 
         // Live meter (icon mode: Bluetooth dot and the number connected).
         let mt = self.ivars().meter.borrow();
+        let hover = self.ivars().hover.get();
         if compact {
-            let r = nsrect(10.0, b.size.height - 58.0, b.size.width - 20.0, 44.0);
+            let r = self.card_rect();
             let frame = rounded(r, 6.0);
             fill_path(&frame, 0x171717, 1.0);
             stroke_path(&frame, 0x262626, 1.0, 1.0);
             let dot = NSBezierPath::bezierPathWithOvalInRect(nsrect(r.origin.x + r.size.width / 2.0 - 3.0, r.origin.y + 9.0, 6.0, 6.0));
             fill_path(&dot, if mt.bluetooth { OK } else { 0xff6a4d }, 1.0);
-            let n = mt.connected.to_string();
             let f = mono(11.0, true);
-            text(&n, r.origin.x + (r.size.width - text_w(&n, &f)) / 2.0, r.origin.y + 21.0, &f, TEXT, 1.0, 40.0);
+            let cx = r.origin.x + r.size.width / 2.0;
+            let n = mt.connected.to_string();
+            text(&n, cx - text_w(&n, &f) / 2.0, r.origin.y + 21.0, &f, TEXT, 1.0, 40.0);
+            if hover {
+                let sf = sans(9.5, false);
+                let mut y = r.origin.y + 44.0;
+                for (k, v) in [("MB", mt.memory.trim_end_matches(" MB").to_string()), ("CPU", mt.cpu.clone())] {
+                    text(&v, cx - text_w(&v, &f) / 2.0, y, &f, TEXT, 1.0, 44.0);
+                    text(k, cx - text_w(k, &sf) / 2.0, y + 15.0, &sf, MUTED, 1.0, 44.0);
+                    y += 36.0;
+                }
+            }
             return;
         }
-        let h = 98.0;
-        let r = nsrect(12.0, b.size.height - h - 14.0, b.size.width - 24.0, h);
-        let frame = rounded(r, 6.0);
+        // State of the whole app in two lines: is it ready, and how much is here.
+        let r = self.card_rect();
+        let frame = rounded(r, 8.0);
         fill_path(&frame, 0x171717, 1.0);
         stroke_path(&frame, 0x262626, 1.0, 1.0);
         let x = r.origin.x + 12.0;
-        let right = r.origin.x + r.size.width - 12.0;
-        let mut y = r.origin.y + 11.0;
-        let dot = NSBezierPath::bezierPathWithOvalInRect(nsrect(x, y + 4.0, 6.0, 6.0));
-        fill_path(&dot, if mt.bluetooth { OK } else { 0xff6a4d }, 1.0);
-        text(if mt.bluetooth { "Bluetooth on" } else { "Bluetooth off" }, x + 12.0, y, &sans(11.5, true), TEXT, 1.0, 150.0);
-        y += 22.0;
-        for (k, v) in [("Connected", mt.connected.to_string()), ("Memory", mt.memory.clone()), ("CPU", mt.cpu.clone())] {
-            text(k, x, y, &sans(11.5, false), MUTED, 1.0, 100.0);
-            let f = mono(11.0, true);
-            let w = text_w(&v, &f);
-            text(&v, right - w, y, &f, TEXT, 1.0, 100.0);
-            y += 19.0;
+        let y = r.origin.y + 12.0;
+        let (word, c) = if !mt.bluetooth {
+            ("Bluetooth is off", 0xff6a4d)
+        } else if mt.paused {
+            ("Paused", MUTED)
+        } else {
+            ("Ready", OK)
+        };
+        fill_path(&NSBezierPath::bezierPathWithOvalInRect(nsrect(x, y + 4.5, 7.0, 7.0)), c, 1.0);
+        text(word, x + 14.0, y, &sans(12.5, true), TEXT, 1.0, r.size.width - 40.0);
+        let sub = match (mt.connected, mt.total) {
+            (_, 0) => "No devices yet".to_string(),
+            (c, t) => format!("{c} of {t} connected"),
+        };
+        text(&sub, x + 14.0, y + 19.0, &sans(11.5, false), MUTED, 1.0, r.size.width - 40.0);
+        if hover {
+            // Resource use, for the curious: the app sleeps until there's input to send.
+            fill(nsrect(r.origin.x + 12.0, y + 44.0, r.size.width - 24.0, 1.0), LINE, 1.0);
+            let right = r.origin.x + r.size.width - 12.0;
+            let mut ry = y + 54.0;
+            for (k, v) in [("Memory", &mt.memory), ("CPU", &mt.cpu)] {
+                text(k, x + 14.0, ry, &sans(11.5, false), MUTED, 1.0, 100.0);
+                let f = mono(11.0, true);
+                text(v, right - text_w(v, &f), ry, &f, TEXT, 1.0, 100.0);
+                ry += 19.0;
+            }
         }
     }
 }
@@ -1871,6 +1954,11 @@ impl ArrangeWindow {
 
     /// Development aid: is the dragged copy showing?
     #[doc(hidden)]
+    /// Show the sidebar's status card as it looks under the pointer (snapshots).
+    pub fn debug_sidebar_hover(&self, on: bool) {
+        self.sidebar.set_hover(on);
+    }
+
     pub fn debug_ghost_visible(&self) -> bool {
         self.canvas.ivars().ghost.borrow().as_ref().is_some_and(|g| !g.isHidden())
     }
@@ -2225,6 +2313,14 @@ mod tests {
         let fired = wiggle(&mut sh, 0.0, 0.016, 10.0, 3, 120);
         assert!(fired.len() >= 2);
         assert!(fired.windows(2).all(|w| w[1] - w[0] >= Shake::COOLDOWN));
+    }
+
+    #[test]
+    fn monogram_initials_read_like_the_name() {
+        assert_eq!(initials("Work laptop"), "WL");
+        assert_eq!(initials("iPhone"), "iP");
+        assert_eq!(initials("Kids' iPad"), "KI");
+        assert_eq!(initials("  "), "?");
     }
 
     #[test]
