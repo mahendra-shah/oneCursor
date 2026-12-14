@@ -1269,7 +1269,10 @@ fn top_ruler(w: f64, stage: NSRect, xf: &Xf, hover: Option<(f64, f64)>) {
             let h = if major { 8.0 } else { 4.0 };
             fill(nsrect(sx.floor(), RULER - h, 1.0, h), if major { 0x555555 } else { 0x333333 }, 1.0);
             if major {
-                text(&format!("{wx:.0}"), sx + 3.0, 2.0, &f, MUTED, 1.0, 60.0);
+                let label = format!("{wx:.0}");
+                if sx + 3.0 + text_w(&label, &f) < stage.origin.x + stage.size.width - 2.0 {
+                    text(&label, sx + 3.0, 2.0, &f, MUTED, 1.0, 60.0);
+                }
             }
         }
         k += 1;
@@ -1663,7 +1666,7 @@ impl ArrangeWindow {
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                nsrect(0.0, 0.0, 1180.0, 760.0),
+                nsrect(0.0, 0.0, 1180.0, 800.0),
                 NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
                     | NSWindowStyleMask::Miniaturizable

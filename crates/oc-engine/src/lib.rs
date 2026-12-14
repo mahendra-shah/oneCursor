@@ -4,6 +4,7 @@
 //! behaviour unit-testable and replayable from recorded traces.
 
 mod engine;
+pub mod gesture;
 mod geometry;
 mod scheduler;
 

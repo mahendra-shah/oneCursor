@@ -113,6 +113,22 @@ impl Scheduler {
                 self.queue.push_back(Report::Mouse(MouseReport { buttons: b, ..Default::default() }));
             }
             Command::Consumer(usage) => self.queue.push_back(Report::Consumer(ConsumerReport { usage })),
+            Command::Zoom { steps } if self.has_mouse && steps != 0 => {
+                // Pending motion first, then Ctrl down, the wheel, Ctrl up: queued in
+                // order (accumulated wheel would go out after the keys).
+                while let Some(m) = self.take_motion() {
+                    self.queue.push_back(Report::Mouse(m));
+                }
+                let ctrl = KeyboardReport { modifiers: self.last_kb.modifiers | 0x01, keys: self.last_kb.keys };
+                self.queue.push_back(Report::Keyboard(ctrl));
+                let mut left = steps;
+                while left != 0 {
+                    let w = left.clamp(-127, 127);
+                    left -= w;
+                    self.queue.push_back(Report::Mouse(MouseReport { buttons: self.buttons, wheel: w as i8, ..Default::default() }));
+                }
+                self.queue.push_back(Report::Keyboard(self.last_kb));
+            }
             _ => {}
         }
     }
@@ -532,5 +548,22 @@ mod tests {
         s.push(&Command::Motion { dx: 5, dy: 5 });
         s.push(&Command::Buttons(1));
         assert_eq!(s.poll(100.0), None);
+    }
+
+    #[test]
+    fn zoom_sends_ctrl_down_wheel_ctrl_up_in_order() {
+        let mut s = Scheduler::new(8.0, true);
+        s.push(&Command::Zoom { steps: 2 });
+        let mut got = Vec::new();
+        let mut t = 0.0;
+        while got.len() < 3 && t < 500.0 {
+            if let Some(r) = s.poll(t) {
+                got.push(r);
+            }
+            t += 5.0;
+        }
+        assert!(matches!(got[0], Report::Keyboard(k) if k.modifiers & 0x01 != 0));
+        assert!(matches!(got[1], Report::Mouse(m) if m.wheel == 2));
+        assert!(matches!(got[2], Report::Keyboard(k) if k.modifiers == 0));
     }
 }

@@ -45,6 +45,7 @@ When the pointer crosses a screen edge you've assigned to a device, your Mac's k
   | `Ctrl` + `Option` + `1`…`9` | Jump straight to device 1–9 (press again to come back) |
   | `Ctrl` + `Option` + `W` | Toggle the last-used device |
   | `Left Ctrl` × 3 | Always return to the Mac (failsafe) |
+  | `Ctrl` + `Option` + `V` (while on a device) | Type this Mac's clipboard text on the device, as keystrokes (US layout; any key stops it) |
 
 **Feedback**
 - **Five crossing animations:** Portal Glow, Elastic Membrane, Velocity Sparks, Sonar Ripple, Edge Laser Sweep.

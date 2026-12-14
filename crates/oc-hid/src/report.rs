@@ -208,4 +208,20 @@ mod tests {
         let r = ConsumerReport { usage: 0x0224 };
         assert_eq!(r.to_bytes(), [0x24, 0x02]);
     }
+
+    #[test]
+    fn hid_information_and_report_maps_are_valid() {
+        use crate::descriptor::{Topology, HID_INFORMATION, MAX_REPORT_MAP, PNP_ID};
+        // bcdHID 1.11, country 0, RemoteWake (0x01) + NormallyConnectable (0x02).
+        assert_eq!(HID_INFORMATION, [0x11, 0x01, 0x00, 0x03]);
+        assert_eq!(PNP_ID.len(), 7);
+        for topo in [Topology::Composite, Topology::CompositeAbsolute, Topology::KeyboardOnly] {
+            let mut buf = [0u8; MAX_REPORT_MAP];
+            let len = topo.write_report_map(&mut buf);
+            assert!(len > 10 && len <= MAX_REPORT_MAP);
+        }
+        assert!(Topology::CompositeAbsolute.has_absolute());
+        assert!(!Topology::Composite.has_absolute());
+        assert!(!Topology::KeyboardOnly.has_mouse());
+    }
 }

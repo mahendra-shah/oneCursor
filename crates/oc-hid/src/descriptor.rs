@@ -223,8 +223,8 @@ impl Topology {
     }
 }
 
-/// HID Information (0x2A4A): bcdHID 1.11, country 0, flags = NormallyConnectable.
-pub const HID_INFORMATION: [u8; 4] = [0x11, 0x01, 0x00, 0x02];
+/// HID Information (0x2A4A): bcdHID 1.11, country 0, flags = RemoteWake | NormallyConnectable.
+pub const HID_INFORMATION: [u8; 4] = [0x11, 0x01, 0x00, 0x03];
 
 /// PnP ID (0x2A50): vendor ID source 0x02 (USB-IF), VID 0x1209 (pid.codes, open
 /// source), PID 0x0001 (pid.codes test PID), version 0x0001.

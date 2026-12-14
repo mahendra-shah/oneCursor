@@ -3,6 +3,7 @@
 /// Keyboard/Keypad page (0x07) usages used directly by the engine.
 pub mod key {
     pub const A: u8 = 0x04;
+    pub const V: u8 = 0x19;
     pub const W: u8 = 0x1A;
     pub const ENTER: u8 = 0x28;
     pub const ESCAPE: u8 = 0x29;

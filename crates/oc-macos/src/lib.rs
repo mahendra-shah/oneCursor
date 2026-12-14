@@ -8,6 +8,7 @@
 pub mod classic;
 pub mod cursor;
 pub mod arrange;
+pub mod clipboard;
 pub mod feedback;
 mod ffi;
 pub mod fx;

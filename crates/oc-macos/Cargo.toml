@@ -9,6 +9,8 @@ description = "macOS backends for oneCursor: CoreBluetooth HID peripheral, CGEve
 oc-hid.workspace = true
 oc-engine.workspace = true
 objc2 = { version = "0.6", features = ["exception"] }
+block2 = "0.6"
+dispatch2 = "0.3"
 objc2-foundation = "0.3"
 objc2-core-bluetooth = { version = "0.3", features = ["dispatch2"] }
 objc2-app-kit = "0.3"

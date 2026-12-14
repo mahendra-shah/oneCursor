@@ -26,7 +26,74 @@ pub enum TapMessage {
     ReEnabled { by_timeout: bool },
     /// Trackpad gesture or system-gesture event (swipe, pinch, rotate, Mission Control,
     /// force-click pressure). Return true to keep it from the local OS.
-    Gesture { event_type: u32 },
+    /// `magnify`: pinch amount for a magnify event (NSEvent `magnification`).
+    /// `touches`: fingers on the trackpad for a raw gesture event (`None` if the
+    /// event carries no touch data).
+    /// `info`: diagnostics (NSEvent type, phase, and undocumented gesture fields).
+    Gesture { event_type: u32, magnify: Option<f64>, touches: Option<Vec<oc_engine::gesture::Touch>>, info: GestureInfo },
+}
+
+/// Raw facts about a gesture event, for working out what a swipe was.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GestureInfo {
+    pub ns_type: u64,
+    pub phase: u64,
+    /// CGEvent integer fields 110 (gesture HID type), 123, 132, 134.
+    pub ints: [i64; 4],
+    /// CGEvent double fields 124, 125, 129, 130.
+    pub floats: [f64; 4],
+}
+
+const NS_MAGNIFY: u64 = 30;
+const NS_GESTURE: u64 = 29;
+/// NSTouchPhaseTouching: began | moved | stationary.
+const TOUCHING: usize = 1 | 2 | 4;
+
+/// Fingers on the trackpad for a raw gesture event (normalised positions).
+unsafe fn touches_of(ns: &objc2::runtime::AnyObject) -> Option<Vec<oc_engine::gesture::Touch>> {
+    // AppKit may throw for events it doesn't consider touch events: catch it.
+    objc2::exception::catch(std::panic::AssertUnwindSafe(|| unsafe {
+        let set: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
+            msg_send![ns, touchesMatchingPhase: TOUCHING, inView: std::ptr::null::<objc2::runtime::AnyObject>()];
+        let set = set?;
+        let all: objc2::rc::Retained<objc2_foundation::NSArray<objc2::runtime::AnyObject>> = msg_send![&*set, allObjects];
+        Some(
+            all.iter()
+                .map(|t| {
+                    let p: objc2_foundation::NSPoint = msg_send![&*t, normalizedPosition];
+                    oc_engine::gesture::Touch { x: p.x, y: p.y }
+                })
+                .collect::<Vec<_>>(),
+        )
+    }))
+    .ok()
+    .flatten()
+}
+
+/// Read what a gesture event carries. Main thread (the tap runs on the main run loop).
+unsafe fn gesture_info(e: CGEventRef) -> (Option<f64>, Option<Vec<oc_engine::gesture::Touch>>, GestureInfo) {
+    unsafe {
+        let ns: *mut objc2::runtime::AnyObject = msg_send![class!(NSEvent), eventWithCGEvent: e];
+        let mut info = GestureInfo::default();
+        for (i, f) in [110u32, 123, 132, 134].into_iter().enumerate() {
+            info.ints[i] = CGEventGetIntegerValueField(e, f);
+        }
+        for (i, f) in [124u32, 125, 129, 130].into_iter().enumerate() {
+            info.floats[i] = CGEventGetDoubleValueField(e, f);
+        }
+        let Some(ns) = ns.as_ref() else { return (None, None, info) };
+        info.ns_type = msg_send![ns, type];
+        // `magnification` and `phase` throw for other event types.
+        let mut magnify = None;
+        if info.ns_type == NS_MAGNIFY {
+            magnify = Some(msg_send![ns, magnification]);
+        }
+        if matches!(info.ns_type, 18 | 30 | 31) {
+            info.phase = msg_send![ns, phase];
+        }
+        let touches = if info.ns_type == NS_GESTURE { touches_of(ns) } else { None };
+        (magnify, touches, info)
+    }
 }
 
 type Handler = Box<dyn FnMut(TapMessage) -> bool>;
@@ -118,7 +185,8 @@ unsafe extern "C" fn tap_callback(
     }
 
     if is_gesture(ty) {
-        return if (state.handler)(TapMessage::Gesture { event_type: ty }) { std::ptr::null_mut() } else { event };
+        let (magnify, touches, info) = unsafe { gesture_info(event) };
+        return if (state.handler)(TapMessage::Gesture { event_type: ty, magnify, touches, info }) { std::ptr::null_mut() } else { event };
     }
 
     let mut inputs: [Option<Input>; 2] = [None, None];

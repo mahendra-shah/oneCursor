@@ -14,20 +14,38 @@ use objc2_foundation::{NSArray, NSString, NSUUID};
 pub enum Guess {
     Iphone,
     Ipad,
+    Android,
+    AndroidTablet,
     /// Windows' default names ("LAPTOP-8F2K1", "DESKTOP-…"), MacBooks, Chromebooks.
     Computer,
     Unknown,
 }
 
-/// Guess the kind from a device name. Only Apple's default names are certain;
-/// anything else (most Android phones are named by model) stays unknown.
+/// Guess the kind from a device name when obvious.
 pub fn guess(name: &str) -> Guess {
     let n = name.to_lowercase();
     if n.contains("iphone") {
         Guess::Iphone
     } else if n.contains("ipad") {
         Guess::Ipad
-    } else if n.starts_with("laptop-") || n.starts_with("desktop-") || ["laptop", "macbook", "chromebook", "thinkpad"].iter().any(|w| n.contains(w)) {
+    } else if ["galaxy tab", "pixel tablet", "redmi pad", "xiaomi pad", "oneplus pad", "lenovo tab"]
+        .iter()
+        .any(|w| n.contains(w))
+    {
+        Guess::AndroidTablet
+    } else if [
+        "redmi", "poco", "xiaomi", "pixel ", "galaxy ", "samsung", "sm-", "moto ", "oneplus",
+        "realme", "oppo ", "vivo ", "nothing phone", "android",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+        || n == "pixel"
+    {
+        Guess::Android
+    } else if n.starts_with("laptop-")
+        || n.starts_with("desktop-")
+        || ["laptop", "macbook", "chromebook", "thinkpad", "surface"].iter().any(|w| n.contains(w))
+    {
         Guess::Computer
     } else {
         Guess::Unknown
@@ -85,13 +103,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apple_default_names_are_recognised() {
+    fn device_names_are_recognised() {
         assert_eq!(guess("mahendra’s iPhone"), Guess::Iphone);
         assert_eq!(guess("iPhone"), Guess::Iphone);
         assert_eq!(guess("Mahendra's iPad Pro"), Guess::Ipad);
-        assert_eq!(guess("Redmi 13C 5G"), Guess::Unknown);
+        assert_eq!(guess("Redmi 13C 5G"), Guess::Android);
+        assert_eq!(guess("Galaxy A04e"), Guess::Android);
+        assert_eq!(guess("Samsung SM-A042F"), Guess::Android);
+        assert_eq!(guess("moto a10"), Guess::Android);
+        assert_eq!(guess("Galaxy Tab S9"), Guess::AndroidTablet);
+        assert_eq!(guess("Pixel 9"), Guess::Android);
         assert_eq!(guess("LAPTOP-8F2K1QX"), Guess::Computer);
         assert_eq!(guess("DESKTOP-4N2B7"), Guess::Computer);
         assert_eq!(guess("Priya's MacBook Air"), Guess::Computer);
+        assert_eq!(guess("Living Room Display"), Guess::Unknown);
     }
 }

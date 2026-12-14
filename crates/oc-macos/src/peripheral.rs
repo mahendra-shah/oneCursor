@@ -56,6 +56,8 @@ pub enum PeripheralEvent {
     LayoutServed { central: String, topology: Topology },
     Write { characteristic: &'static str, value: Vec<u8> },
     ReadyToUpdate,
+    ClassicReadyToUpdate(String),
+    ClassicLog(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +70,7 @@ pub enum SendResult {
 }
 
 type Callback = Rc<dyn Fn(PeripheralEvent)>;
+type LayoutResolver = Rc<dyn Fn(&str) -> Option<Topology>>;
 
 /// Layout for hosts the app hasn't identified: plain keyboard + relative mouse +
 /// media keys, which every OS understands. (An absolute pointer in the map makes
@@ -90,8 +93,12 @@ pub struct State {
     adv_attempt: u8,
     subscribers: BTreeMap<&'static str, BTreeSet<String>>,
     centrals: BTreeMap<String, Retained<CBCentral>>,
+    /// BLE hosts currently in HID Suspend (`control_point` = 0x00, screen locked).
+    suspended: BTreeSet<String>,
     /// Report layout per host, chosen by the app; hosts not listed get `default_layout`.
     layouts: BTreeMap<String, Topology>,
+    /// Optional fallback resolver for newly pairing peers before `adopt` populates `layouts`.
+    layout_resolver: Option<LayoutResolver>,
     /// Layout each host was actually given (what it decodes our reports with).
     served: BTreeMap<String, Topology>,
     callback: Callback,
@@ -180,12 +187,14 @@ define_class!(
         fn did_start_advertising(&self, manager: &CBPeripheralManager, error: Option<&NSError>) {
             let retry = error.is_some() && {
                 let mut s = self.ivars().state.borrow_mut();
+                s.advertising_requested = false;
                 let first = s.adv_attempt == 0;
-                s.adv_attempt = 1;
+                s.adv_attempt = if first { 1 } else { 0 };
                 first
             };
             self.emit(PeripheralEvent::AdvertisingStarted { error: error.map(describe) });
             if retry {
+                self.ivars().state.borrow_mut().advertising_requested = true;
                 self.start_advertising(manager);
             }
         }
@@ -194,18 +203,22 @@ define_class!(
         fn did_subscribe(&self, manager: &CBPeripheralManager, central: &CBCentral, ch: &CBCharacteristic) {
             let id = central_id(central);
             let max = unsafe { central.maximumUpdateValueLength() };
+            let target = central.retain();
             let (name, baseline) = {
                 let mut s = self.ivars().state.borrow_mut();
                 let Some(name) = s.attr_name(ch) else { return };
                 s.subscribers.entry(name).or_default().insert(id.clone());
-                s.centrals.insert(id.clone(), central.retain());
-                let baseline = s.attr(name).map(|a| (a.ch.clone(), a.value.clone()));
+                s.centrals.insert(id.clone(), target.clone());
+                s.suspended.remove(&id);
+                let baseline = s.attr(name).map(|a| (a.ch.clone(), zero_baseline(name, a.value.len())));
                 (name, baseline)
             };
-            // Some hosts stall until a first input report arrives: push the current (zero) state.
+            // Some hosts stall until a first input report arrives: push a clean baseline
+            // ONLY to the newly subscribing central (never broadcast held input to others).
             if let Some((c, v)) = baseline {
                 let data = NSData::with_bytes(&v);
-                unsafe { manager.updateValue_forCharacteristic_onSubscribedCentrals(&data, &c, None) };
+                let only = NSArray::from_retained_slice(&[target]);
+                unsafe { manager.updateValue_forCharacteristic_onSubscribedCentrals(&data, &c, Some(&*only)) };
             }
             self.emit(PeripheralEvent::Subscribed { central: id, characteristic: name, max_update_len: max });
         }
@@ -219,6 +232,9 @@ define_class!(
                 if let Some(set) = s.subscribers.get_mut(name) {
                     set.remove(&id);
                 }
+                if name == "keyboard_input" {
+                    s.suspended.remove(&id);
+                }
                 name
             };
             self.emit(PeripheralEvent::Unsubscribed { central: id, characteristic: name });
@@ -229,6 +245,16 @@ define_class!(
             let ch = unsafe { request.characteristic() };
             let offset = unsafe { request.offset() };
             let who = central_id(&*unsafe { request.central() });
+            let resolved_fallback = {
+                let s = self.ivars().state.borrow();
+                if s.attr_name(&ch) == Some("report_map") && !s.layouts.contains_key(&who) {
+                    s.layout_resolver.clone()
+                } else {
+                    None
+                }
+            }
+            .and_then(|f| f(&who));
+
             let mut served = None;
             let (name, value) = {
                 let mut s = self.ivars().state.borrow_mut();
@@ -236,6 +262,9 @@ define_class!(
                 let value = if name == Some("report_map") {
                     // Each host gets the layout that suits it: iPhone/iPad the absolute
                     // pointer, everything else plain keyboard + mouse.
+                    if let Some(topo) = resolved_fallback {
+                        s.layouts.entry(who.clone()).or_insert(topo);
+                    }
                     let topo = s.layouts.get(&who).copied().unwrap_or(DEFAULT_LAYOUT);
                     let mut map = [0u8; MAX_REPORT_MAP];
                     let n = topo.write_report_map(&mut map);
@@ -272,9 +301,21 @@ define_class!(
             let mut events = Vec::new();
             for req in requests.to_vec() {
                 let ch = unsafe { req.characteristic() };
+                let who = central_id(&*unsafe { req.central() });
                 let value = unsafe { req.value() }.map(|d| d.to_vec()).unwrap_or_default();
                 let mut s = self.ivars().state.borrow_mut();
                 if let Some(name) = s.attr_name(&ch) {
+                    if name == "control_point" {
+                        match value.first().copied() {
+                            Some(0) => {
+                                s.suspended.insert(who);
+                            }
+                            Some(1) => {
+                                s.suspended.remove(&who);
+                            }
+                            _ => {}
+                        }
+                    }
                     if matches!(name, "protocol_mode" | "keyboard_output")
                         && let Some(a) = s.attr_mut(name) {
                             a.value = value.clone();
@@ -303,6 +344,16 @@ fn describe(e: &NSError) -> String {
 
 fn central_id(c: &CBCentral) -> String {
     unsafe { c.identifier() }.UUIDString().to_string()
+}
+
+/// Safe initial notification payload sent when a central subscribes to a characteristic:
+/// all-zeroes for HID reports so held keys/clicks never replay, 100% for battery level.
+fn zero_baseline(name: &str, len: usize) -> Vec<u8> {
+    if name == "battery_level" {
+        vec![100]
+    } else {
+        vec![0u8; len]
+    }
 }
 
 fn uuid(s: &str) -> Retained<CBUUID> {
@@ -338,7 +389,9 @@ impl Delegate {
             adv_attempt: 0,
             subscribers: BTreeMap::new(),
             centrals: BTreeMap::new(),
+            suspended: BTreeSet::new(),
             layouts: BTreeMap::new(),
+            layout_resolver: None,
             served: BTreeMap::new(),
             callback,
         };
@@ -408,12 +461,16 @@ impl Delegate {
                 .collect();
             s.subscribers.clear();
             s.centrals.clear();
+            s.suspended.clear();
             s.attrs.clear();
             s.services.clear();
+            s.served.clear();
             s.pending_services = 0;
             s.advertising_requested = false;
+            s.adv_attempt = 0;
             gone
         };
+        unsafe { manager.stopAdvertising() };
         unsafe { manager.removeAllServices() };
         for (central, characteristic) in gone {
             self.emit(PeripheralEvent::Unsubscribed { central, characteristic });
@@ -536,6 +593,8 @@ impl HidPeripheral {
             cb(match e {
                 crate::classic::ClassicEvent::Up(a) => PeripheralEvent::Subscribed { central: central(&a), characteristic: "keyboard_input", max_update_len: 0 },
                 crate::classic::ClassicEvent::Down(a) => PeripheralEvent::Unsubscribed { central: central(&a), characteristic: "keyboard_input" },
+                crate::classic::ClassicEvent::ReadyToWrite(a) => PeripheralEvent::ClassicReadyToUpdate(central(&a)),
+                crate::classic::ClassicEvent::Log(msg) => PeripheralEvent::ClassicLog(msg),
             })
         });
         let manager = unsafe {
@@ -560,7 +619,7 @@ impl HidPeripheral {
     /// Send a report to one device (`peer` = central id), or to every subscriber (`None`).
     pub fn send(&self, report: &Report, peer: Option<&str>) -> SendResult {
         if let Some(addr) = peer.and_then(|p| p.strip_prefix(crate::classic::PREFIX)) {
-            return if self.classic.send(addr, report) { SendResult::Sent } else { SendResult::NotSubscribed };
+            return self.classic.send(addr, report);
         }
         let name = Self::characteristic_for(report.id());
         let mut buf = [0u8; 8];
@@ -653,6 +712,11 @@ impl HidPeripheral {
         self.delegate.ivars().state.borrow_mut().layouts = layouts;
     }
 
+    /// Fallback resolver invoked when a new peer reads `report_map` before being registered.
+    pub fn set_layout_resolver(&self, f: impl Fn(&str) -> Option<Topology> + 'static) {
+        self.delegate.ivars().state.borrow_mut().layout_resolver = Some(Rc::new(f));
+    }
+
     /// The layout this host was given at its last connection, if it has read one.
     pub fn served_layout(&self, peer: &str) -> Option<Topology> {
         if peer.starts_with(crate::classic::PREFIX) {
@@ -661,14 +725,93 @@ impl HidPeripheral {
         self.delegate.ivars().state.borrow().served.get(peer).copied()
     }
 
+    /// Ensure BLE advertising stays alive when Bluetooth is PoweredOn and GATT services exist.
+    pub fn ensure_advertising(&self) {
+        if unsafe { self.manager.state() } != CBManagerState::PoweredOn || self.is_advertising() {
+            return;
+        }
+        let should_start = {
+            let mut s = self.delegate.ivars().state.borrow_mut();
+            if s.services.is_empty() || s.pending_services > 0 || s.advertising_requested {
+                false
+            } else {
+                s.advertising_requested = true;
+                true
+            }
+        };
+        if should_start {
+            self.delegate.start_advertising(&self.manager);
+        }
+    }
+
+    /// Non-destructive refresh: keep existing active GATT/Classic connections intact,
+    /// ensure GATT & SDP services are published, restart BLE advertising if idle,
+    /// resync subscriber lists, and clear expired Classic backoffs.
+    pub fn soft_refresh(&self) -> (Vec<String>, Vec<String>) {
+        self.classic.refresh_non_destructive();
+        if unsafe { self.manager.state() } == CBManagerState::PoweredOn {
+            if self.delegate.ivars().state.borrow().services.is_empty() {
+                self.delegate.publish(&self.manager);
+            }
+            self.ensure_advertising();
+            return self.resync();
+        }
+        (Vec::new(), Vec::new())
+    }
+
+    /// Destructive soft-reset of BLE GATT/advertising and Classic SDP without killing the process.
+    /// Disconnects any active BLE centrals briefly while services republish.
+    pub fn soft_reset(&self) {
+        self.classic.republish();
+        if unsafe { self.manager.state() } == CBManagerState::PoweredOn {
+            self.delegate.teardown(&self.manager);
+            self.delegate.publish(&self.manager);
+        }
+    }
+
+    /// True if a connected BLE peer wrote HID Control Point Suspend (`0x00`, screen locked).
+    pub fn is_suspended(&self, peer: &str) -> bool {
+        self.delegate.ivars().state.borrow().suspended.contains(peer)
+    }
+
     /// Keep classic HID links going (see `classic`); `known` = registered classic peers.
-    pub fn classic_tick(&self, known: std::collections::BTreeSet<String>) {
+    /// `allow_page` = false holds off paging phones that aren't linked.
+    pub fn classic_tick(&self, known: std::collections::BTreeSet<String>, allow_page: bool) {
         self.classic.set_known(known.iter().filter_map(|p| p.strip_prefix(crate::classic::PREFIX)).map(str::to_string).collect());
-        self.classic.tick();
+        self.classic.tick(allow_page);
+    }
+
+    /// "Add a device" opened or closed.
+    pub fn classic_set_adding(&self, on: bool) {
+        self.classic.set_adding(on);
     }
 
     pub fn classic_published(&self) -> bool {
         self.classic.published()
+    }
+
+    pub fn classic_on_powered_on(&self) {
+        self.classic.on_powered_on();
+    }
+
+    pub fn classic_on_powered_off(&self) {
+        self.classic.on_powered_off();
+    }
+
+    pub fn classic_connect(&self, peer_or_addr: &str) -> bool {
+        self.classic.connect(peer_or_addr)
+    }
+
+    pub fn classic_disconnect(&self, peer_or_addr: &str) -> bool {
+        self.classic.disconnect(peer_or_addr)
+    }
+
+    pub fn classic_status(&self, peer_or_addr: &str) -> crate::classic::ClassicLinkState {
+        self.classic.status_of(peer_or_addr)
+    }
+
+    pub fn classic_unlinked(&self, known: &std::collections::BTreeSet<String>) -> Vec<crate::classic::ClassicCandidateInfo> {
+        self.classic.unlinked_candidates(known)
     }
 
     pub fn is_ready_for(&self, peer: &str) -> bool {
@@ -698,5 +841,28 @@ impl HidPeripheral {
             CBManagerAuthorization::NotDetermined => "not determined (will prompt)",
             _ => "unknown",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseline_zeroes_reports_and_keeps_battery_full() {
+        assert_eq!(zero_baseline("keyboard_input", 8), vec![0; 8]);
+        assert_eq!(zero_baseline("mouse_input", 4), vec![0; 4]);
+        assert_eq!(zero_baseline("mouse_input", 7), vec![0; 7]);
+        assert_eq!(zero_baseline("abs_input", 5), vec![0; 5]);
+        assert_eq!(zero_baseline("consumer_input", 2), vec![0; 2]);
+        assert_eq!(zero_baseline("battery_level", 1), vec![100]);
+    }
+
+    #[test]
+    fn characteristic_routing_covers_all_report_ids() {
+        assert_eq!(HidPeripheral::characteristic_for(ReportId::Keyboard), "keyboard_input");
+        assert_eq!(HidPeripheral::characteristic_for(ReportId::Mouse), "mouse_input");
+        assert_eq!(HidPeripheral::characteristic_for(ReportId::Consumer), "consumer_input");
+        assert_eq!(HidPeripheral::characteristic_for(ReportId::Absolute), "abs_input");
     }
 }

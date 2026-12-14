@@ -100,6 +100,12 @@ pub enum Command {
     Consumer(u16),
     /// Absolute target cursor position, 0..=ABS_MAX on both axes.
     Absolute { x: u16, y: u16 },
+    /// Ctrl + Alt + V was pressed on `target` and every key is up again: the host
+    /// app may now type its clipboard text there as keystrokes.
+    TypeClipboard { target: TargetId },
+    /// Zoom by `steps` wheel notches with Ctrl held (+ = in): what a pinch means on a
+    /// PC. Sent as Ctrl down, wheel, Ctrl up, in that order.
+    Zoom { steps: i32 },
 }
 
 /// How a target is driven.
@@ -309,6 +315,8 @@ pub struct Engine {
     ctrl_tap_armed: bool,
     ctrl_taps: [f64; 3],
     ctrl_tap_count: usize,
+    /// Ctrl + Alt + V was pressed on the active target; fires once all keys are up.
+    paste_armed: bool,
 }
 
 impl Engine {
@@ -346,6 +354,7 @@ impl Engine {
             entry_along: 0.5,
             push_side: None,
             ctrl_tap_armed: false,
+            paste_armed: false,
             ctrl_taps: [0.0; 3],
             ctrl_tap_count: 0,
         }
@@ -505,6 +514,15 @@ impl Engine {
                 return Verdict::Swallow;
             }
 
+            // Ctrl + Alt + V on a device: type this computer's clipboard there. It
+            // starts when the chord is fully released, so the typed text isn't
+            // modified by the Ctrl and Alt still held on the device.
+            if u == key::V && remote && self.ctrl_held() && self.alt_held() {
+                self.key_owner[ui] = Some(Owner::Orphan);
+                self.paste_armed = true;
+                return Verdict::Swallow;
+            }
+
             // Ctrl + Alt + 1…9 jumps straight to device N (list order); the same
             // chord on the active device comes back. The digit reaches no one.
             if (DIGIT_1..=DIGIT_9).contains(&u) && self.ctrl_held() && self.alt_held() {
@@ -540,7 +558,7 @@ impl Engine {
         }
         self.ctrl_tap_armed = false;
 
-        match self.key_owner[ui].take() {
+        let verdict = match self.key_owner[ui].take() {
             None | Some(Owner::Local) => Verdict::Pass,
             Some(Owner::Orphan) => Verdict::Swallow,
             Some(Owner::Remote) => {
@@ -548,7 +566,14 @@ impl Engine {
                 self.emit_keyboard(out);
                 Verdict::Swallow
             }
+        };
+        if self.paste_armed && !self.physical.iter().any(|&held| held) {
+            self.paste_armed = false;
+            if let Some(t) = self.at() {
+                out.push(Command::TypeClipboard { target: t.id });
+            }
         }
+        verdict
     }
 
     fn register_ctrl_tap(&mut self, now: f64, out: &mut Vec<Command>) {
@@ -1124,6 +1149,7 @@ impl Engine {
         let Some(slot) = self.active else { return };
         let t = self.targets[slot].t;
         self.active = None;
+        self.paste_armed = false;
         self.last_exit_ms = now;
         self.push = 0.0;
         self.push_side = None;
@@ -1605,6 +1631,35 @@ mod tests {
         let exit_pos = out.iter().position(|c| matches!(c, Command::ExitRemote { target: 1, .. })).unwrap();
         let enter_pos = out.iter().position(|c| matches!(c, Command::EnterRemote { target: 2, .. })).unwrap();
         assert!(exit_pos < enter_pos);
+    }
+
+    #[test]
+    fn ctrl_alt_v_asks_for_the_clipboard_once_every_key_is_up() {
+        let mut e = two_device_engine();
+        let mut out = vec![];
+        // On the Mac the chord is an ordinary keystroke.
+        key(&mut e, 0.0, key::LEFT_CTRL, true, &mut out);
+        key(&mut e, 1.0, key::LEFT_ALT, true, &mut out);
+        assert_eq!(key(&mut e, 2.0, key::V, true, &mut out), Verdict::Pass);
+        key(&mut e, 3.0, key::V, false, &mut out);
+        key(&mut e, 4.0, key::LEFT_ALT, false, &mut out);
+        key(&mut e, 5.0, key::LEFT_CTRL, false, &mut out);
+        assert!(out.iter().all(|c| !matches!(c, Command::TypeClipboard { .. })));
+
+        e.enter_target(100.0, 2, MID, &mut out);
+        out.clear();
+        key(&mut e, 110.0, key::LEFT_CTRL, true, &mut out);
+        key(&mut e, 111.0, key::LEFT_ALT, true, &mut out);
+        assert_eq!(key(&mut e, 112.0, key::V, true, &mut out), Verdict::Swallow);
+        key(&mut e, 113.0, key::V, false, &mut out);
+        key(&mut e, 114.0, key::LEFT_ALT, false, &mut out);
+        assert!(out.iter().all(|c| !matches!(c, Command::TypeClipboard { .. })), "waits for Ctrl to come up");
+        key(&mut e, 115.0, key::LEFT_CTRL, false, &mut out);
+        assert_eq!(out.last(), Some(&Command::TypeClipboard { target: 2 }));
+        // The V itself never reaches the device, and nothing is left held there.
+        assert!(out.iter().all(|c| !matches!(c, Command::Keyboard(r) if r.keys.contains(&key::V))));
+        let last_kb = out.iter().rev().find_map(|c| if let Command::Keyboard(r) = c { Some(*r) } else { None });
+        assert_eq!(last_kb, Some(KeyboardReport::EMPTY));
     }
 
     #[test]
