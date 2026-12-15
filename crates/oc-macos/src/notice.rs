@@ -310,7 +310,7 @@ define_class!(
     }
 );
 
-fn reduce_motion() -> bool {
+pub(crate) fn reduce_motion() -> bool {
     // SAFETY: documented NSWorkspace accessibility property.
     unsafe {
         let ws: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];

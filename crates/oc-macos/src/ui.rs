@@ -256,6 +256,24 @@ pub fn ask(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[&str]) 
     (r - 1000).max(0) as usize // NSAlertFirstButtonReturn = 1000
 }
 
+/// Modal question with a text field: the text, or `None` when cancelled.
+#[allow(deprecated)]
+pub fn prompt(mtm: MainThreadMarker, title: &str, message: &str, default: &str, ok: &str) -> Option<String> {
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&ns(title));
+    alert.setInformativeText(&ns(message));
+    alert.addButtonWithTitle(&ns(ok));
+    alert.addButtonWithTitle(&ns("Cancel"));
+    let field = objc2_app_kit::NSTextField::new(mtm);
+    field.setFrame(objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(0.0, 0.0), objc2_foundation::NSSize::new(240.0, 24.0)));
+    field.setStringValue(&ns(default));
+    alert.setAccessoryView(Some(&field));
+    alert.window().setInitialFirstResponder(Some(&field));
+    let r = alert.runModal();
+    (r == 1000).then(|| field.stringValue().to_string()).filter(|s| !s.trim().is_empty())
+}
+
 pub fn info(mtm: MainThreadMarker, title: &str, message: &str) {
     ask(mtm, title, message, &["OK"]);
 }

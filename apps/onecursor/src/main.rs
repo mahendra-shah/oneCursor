@@ -269,10 +269,45 @@ usage: onecursor [doctor|advertise|demo] [options]
     const A_CONNECT_SOUND: u32 = 58;
     const A_CARD_PREVIEW: u32 = 59;
     const A_ADD_MENU: u32 = 60;
+    const A_LAYOUT: u32 = 61;
+    const A_LAYOUT_NEW: u32 = 62;
+    const A_LAYOUT_RENAME: u32 = 63;
+    const A_LAYOUT_DELETE: u32 = 64;
+    const A_LAYOUT_USE: u32 = 65;
+    const A_LAYOUT_MENU: u32 = 66;
     /// The kinds "Add a device" has steps for.
     const ADD_KINDS: [&str; 4] = ["iPhone or iPad", "Android phone or tablet", "Windows PC", "Something else"];
     /// Symbols offered with one click; any other can be typed or picked in the viewer.
-    const SYMBOL_PICKS: [&str; 9] = ["💼", "🏠", "💻", "📱", "🎨", "🎬", "🎮", "🧪", "⭐"];
+    const SYMBOL_PICKS: [&str; 17] = ["💼", "🏠", "💻", "🖥️", "📱", "📲", "⌨️", "🎮", "📺", "🎧", "🎨", "🎬", "📚", "🧪", "🚀", "❤️", "⭐"];
+
+    /// The last symbol in `s`: the emoji viewer types each pick after the last one, and
+    /// the newest pick is the one meant. Joiners, variation selectors, skin tones and
+    /// keycaps stay with the emoji they belong to; flags are pairs of letters.
+    fn last_symbol(s: &str) -> String {
+        let cs: Vec<char> = s.trim().chars().collect();
+        let joins = |c: char| matches!(c as u32, 0x200D | 0xFE0E | 0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F);
+        let regional = |c: char| (0x1F1E6..=0x1F1FF).contains(&(c as u32));
+        let mut start = cs.len();
+        while start > 0 {
+            start -= 1;
+            let c = cs[start];
+            let after_zwj = start > 0 && cs[start - 1] as u32 == 0x200D;
+            if joins(c) || after_zwj {
+                continue;
+            }
+            // A flag: two regional letters make one symbol.
+            if regional(c) {
+                // Letters pair up from the start of the run: an even count ending here
+                // means this is the second letter of a flag.
+                let run = cs[..=start].iter().rev().take_while(|c| regional(**c)).count();
+                if run % 2 == 0 {
+                    start -= 1;
+                }
+            }
+            break;
+        }
+        cs[start..].iter().collect()
+    }
     const SIZES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
     /// The seam starts glowing when the pointer is this close to a device edge.
     const PROXIMITY_PX: f64 = 110.0;
@@ -300,6 +335,10 @@ usage: onecursor [doctor|advertise|demo] [options]
         OpenLog,
         OpenWindow(Page),
         Quit,
+        /// Ask for a name and save the desk as a new layout.
+        NewLayout,
+        /// Ask for a new name for this layout.
+        RenameLayout(String),
     }
 
     /// Measured resource use, shown on the General page.
@@ -404,6 +443,8 @@ usage: onecursor [doctor|advertise|demo] [options]
         ui_add_kind: usize,
         /// A device added just now: its panel opens with a welcome until another is chosen.
         ui_new: Option<TargetId>,
+        /// The next window update moves the devices to their places with a glide.
+        ui_animate: std::cell::RefCell<bool>,
         /// What the classic side was last told about `ui_adding`.
         adding_told: bool,
         /// Secure input went off at this time; crossings resume once it stays off.
@@ -520,6 +561,35 @@ usage: onecursor [doctor|advertise|demo] [options]
                 let _ = std::process::Command::new("open").arg(p).spawn();
             }
             Deferred::Quit => ui::quit(mtm),
+            Deferred::NewLayout => {
+                let n = with_app(|a| a.settings.layouts.len()).unwrap_or(0);
+                let suggestion = ["Home desk", "Office", "Travel", "Studio", "Couch"].get(n).copied().unwrap_or("Layout");
+                if let Some(name) = ui::prompt(
+                    mtm,
+                    "Save this desk as a layout",
+                    "Every device and where it sits. Switch layouts from the top of Arrange, and devices move back into place.",
+                    suggestion,
+                    "Save",
+                ) {
+                    with_app(|a| {
+                        if a.settings.save_layout(&name) {
+                            log!("layout saved: {name}");
+                            a.save();
+                        }
+                    });
+                }
+                refresh_window();
+            }
+            Deferred::RenameLayout(old) => {
+                if let Some(name) = ui::prompt(mtm, "Rename layout", "", &old, "Rename") {
+                    with_app(|a| {
+                        if a.settings.rename_layout(&old, &name) {
+                            a.save();
+                        }
+                    });
+                }
+                refresh_window();
+            }
             Deferred::Emoji(id) => {
                 WINDOW.with(|w| {
                     if let Some(win) = w.borrow().as_ref() {
@@ -629,6 +699,18 @@ usage: onecursor [doctor|advertise|demo] [options]
         open_window(mtm, Some(Page::Arrange));
         shot("9-offline-hidden", None);
         with_app(|a| a.settings.show_offline = was);
+        // Two layouts: the desk as it is, and one with the laptop moved to the right.
+        with_app(|a| {
+            a.settings.save_layout("Home desk");
+            if let Some(id) = a.settings.devices.first().map(|d| d.id) {
+                a.settings.set_edge(id, Edge::Bottom);
+            }
+            a.settings.save_layout("Office");
+            a.settings.use_layout("Home desk");
+            a.sync_targets();
+        });
+        open_window(mtm, Some(Page::Arrange));
+        shot("10-layouts", None);
         open_window(mtm, Some(Page::Arrange));
         // Memory: realistic use of the window at 60 frames/s through the run loop,
         // with a settle after each phase, then after closing it.
@@ -636,31 +718,55 @@ usage: onecursor [doctor|advertise|demo] [options]
         probe_step(mtm, 0);
     }
 
+    /// Development aid (`ONECURSOR_TYPETEST=/dir`): rename the first device and give
+    /// it a symbol the way a person would — a key at a time, then the emoji viewer
+    /// twice — logging the result and taking a picture after each stage.
     fn type_test(mtm: MainThreadMarker, dir: String) {
         let Some(id) = with_app(|a| a.settings.devices.first().map(|d| d.id)).flatten() else { return };
         with_app(|a| a.ui_selected = Some(id));
         open_window(mtm, Some(Page::Arrange));
-        runloop::after(0.5, move || {
-            let typed = WINDOW.with(|w| {
-                let w = w.borrow();
-                let Some(win) = w.as_ref() else { return false };
-                if !win.focus_input(tag(A_NAME, id, 0)) {
-                    return false;
-                }
-                win.debug_type(" 2");
-                true
-            });
-            log!("type test: typed into the name field: {typed}");
-            // Then a symbol chip, as a click would.
-            on_window_event(mtm, arrange::Event::Form(tag(A_SYMBOL_PICK, id, 0), 5.0));
-            runloop::after(0.5, move || {
-                let label = with_app(|a| a.settings.by_id(id).map(|d| d.label())).flatten().unwrap_or_default();
-                log!("type test: device is now \"{label}\"");
-                let path = format!("{dir}/typed.png");
-                let ok = WINDOW.with(|w| w.borrow().as_ref().is_some_and(|win| win.debug_snapshot(&path, None)));
-                log!("type test: snapshot {path}: {ok}");
-            });
+        let win = |f: Box<dyn Fn(&ArrangeWindow)>| WINDOW.with(|w| w.borrow().as_ref().map(|win| f(win)));
+        let report = move |stage: &'static str, dir: String| {
+            let label = with_app(|a| a.settings.by_id(id).map(|d| format!("{:?} / {:?}", d.name, d.symbol))).flatten().unwrap_or_default();
+            let path = format!("{dir}/{stage}.png");
+            let ok = WINDOW.with(|w| w.borrow().as_ref().is_some_and(|win| win.debug_snapshot(&path, None)));
+            log!("type test {stage}: device is {label} (snapshot {ok})");
+        };
+        let mut t = 0.6;
+        let d = dir.clone();
+        runloop::after(t, move || {
+            let focused = win(Box::new(move |w| { w.focus_input(tag(A_NAME, id, 0)); })).is_some();
+            log!("type test: name field focused: {focused}");
+            report("a-focused", d);
         });
+        for ch in "Office PC".chars() {
+            t += 0.12;
+            runloop::after(t, move || {
+                win(Box::new(move |w| w.debug_type(&ch.to_string())));
+            });
+        }
+        t += 0.5;
+        let d = dir.clone();
+        runloop::after(t, move || report("b-renamed", d));
+        // The emoji viewer types into the focused symbol field; a second pick lands after the first.
+        t += 0.3;
+        runloop::after(t, move || {
+            win(Box::new(move |w| { w.focus_input(tag(A_SYMBOL, id, 0)); w.debug_type("🚀"); }));
+        });
+        t += 0.5;
+        let d = dir.clone();
+        runloop::after(t, move || report("c-first-emoji", d));
+        t += 0.3;
+        runloop::after(t, move || {
+            win(Box::new(move |w| w.debug_type("🎧")));
+        });
+        t += 0.5;
+        let d = dir.clone();
+        runloop::after(t, move || report("d-second-emoji", d));
+        t += 0.3;
+        runloop::after(t, move || on_window_event(mtm, arrange::Event::Form(tag(A_SYMBOL_PICK, id, 0), 3.0)));
+        t += 0.5;
+        runloop::after(t, move || report("e-chip", dir.clone()));
     }
 
     /// Development aid (`ONECURSOR_DRAGTEST=/dir`): drag the first device with real
@@ -903,7 +1009,9 @@ usage: onecursor [doctor|advertise|demo] [options]
             (self.showcase && self.settings.by_id(id).is_some_and(|d| d.peer != "showcase-old")) || self.engine.is_linked(id)
         }
 
-        fn save(&self) {
+        fn save(&mut self) {
+            // The layout in use keeps every change to where devices sit.
+            self.settings.remember_layout();
             if let Err(e) = self.settings.save(&self.settings_path) {
                 log!("could not save settings: {e}");
             }
@@ -1907,12 +2015,23 @@ usage: onecursor [doctor|advertise|demo] [options]
                     Page::Shortcuts => self.shortcuts_blocks(),
                     Page::General => self.general_blocks(),
                 },
-                header: vec![
-                    Ctl::Text("Show offline".into()),
-                    Ctl::Switch { on: self.settings.show_offline, tag: tag(A_SHOW_OFFLINE, 0, 0), locked: false },
-                    Ctl::Button { title: "Add a device".into(), tag: tag(A_PAIR, 0, 0), look: BtnLook::Normal },
-                ],
+                header: {
+                    let mut h = Vec::new();
+                    if self.settings.layouts.is_empty() {
+                        h.push(Ctl::Button { title: "Save layout…".into(), tag: tag(A_LAYOUT_NEW, 0, 0), look: BtnLook::Ghost });
+                    } else {
+                        h.push(Ctl::Seg {
+                            items: self.settings.layouts.iter().map(|l| l.name.clone()).collect(),
+                            selected: self.settings.layout.as_ref().and_then(|n| self.settings.layouts.iter().position(|l| &l.name == n)).unwrap_or(usize::MAX),
+                            tag: tag(A_LAYOUT, 0, 0),
+                        });
+                        h.push(Ctl::Button { title: "+".into(), tag: tag(A_LAYOUT_NEW, 0, 0), look: BtnLook::Ghost });
+                    }
+                    h.push(Ctl::Button { title: "Add a device".into(), tag: tag(A_PAIR, 0, 0), look: BtnLook::Normal });
+                    h
+                },
                 hidden,
+                animate: std::mem::take(&mut *self.ui_animate.borrow_mut()),
                 meter: self.meter(),
             }
         }
@@ -2286,6 +2405,35 @@ usage: onecursor [doctor|advertise|demo] [options]
                                 self.settings.feedback.connect_cards = was;
                             }
                         }
+                        A_LAYOUT => {
+                            let i = v.max(0.0) as usize;
+                            if let Some(name) = self.settings.layouts.get(i).map(|l| l.name.clone()) {
+                                if self.engine.is_remote() {
+                                    self.run_engine(|e, now, out| e.suspend(now, out));
+                                }
+                                if self.settings.use_layout(&name) {
+                                    log!("layout: {name}");
+                                    *self.ui_animate.borrow_mut() = true;
+                                    self.save();
+                                    self.sync_targets();
+                                    self.update_icon();
+                                }
+                            }
+                        }
+                        A_LAYOUT_NEW => return Some(Deferred::NewLayout),
+                        A_LAYOUT_USE => return self.on_window(arrange::Event::Form(tag(A_LAYOUT, 0, 0), val as f64)),
+                        A_LAYOUT_RENAME => {
+                            if let Some(name) = self.settings.layouts.get(val).map(|l| l.name.clone()) {
+                                return Some(Deferred::RenameLayout(name));
+                            }
+                        }
+                        A_LAYOUT_DELETE => {
+                            if let Some(name) = self.settings.layouts.get(val).map(|l| l.name.clone()) {
+                                self.settings.delete_layout(&name);
+                                log!("layout deleted: {name}");
+                                self.save();
+                            }
+                        }
                         A_ADD_KIND => self.ui_add_kind = (v.max(0.0) as usize).min(ADD_KINDS.len() - 1),
                         _ => return self.on_form(t, v),
                     }
@@ -2296,7 +2444,7 @@ usage: onecursor [doctor|advertise|demo] [options]
                     let symbol = self.settings.by_id(id).and_then(|d| d.symbol.clone()).unwrap_or_default();
                     match action {
                         A_NAME => self.settings.rename(id, &text, &symbol),
-                        A_SYMBOL => self.settings.rename(id, "", &text),
+                        A_SYMBOL => self.settings.rename(id, "", &last_symbol(&text)),
                         _ => return None,
                     }
                     self.save();
@@ -2333,11 +2481,11 @@ usage: onecursor [doctor|advertise|demo] [options]
                 }];
                 if hidden_manual > 0 || hidden_offline > 0 {
                     let msg = match (hidden_manual, hidden_offline) {
-                        (m, o) if m > 0 && o > 0 => format!("{m} hidden and {o} offline not shown. Show them from Devices, or with Show offline above."),
+                        (m, o) if m > 0 && o > 0 => format!("{m} hidden and {o} offline not shown. Show them from Devices, or with Show offline in General."),
                         (1, _) => "1 device is hidden from Arrange. Show it again from Devices.".to_string(),
                         (m, _) if m > 0 => format!("{m} devices are hidden from Arrange. Show them again from Devices."),
-                        (_, 1) => "1 offline device is not shown. Turn on Show offline above to see it.".to_string(),
-                        (_, o) => format!("{o} offline devices are not shown. Turn on Show offline above to see them."),
+                        (_, 1) => "1 offline device is not shown. Turn on Show offline in General to see it.".to_string(),
+                        (_, o) => format!("{o} offline devices are not shown. Turn on Show offline in General to see them."),
                     };
                     v.push(Block::Note(msg));
                 }
@@ -2357,6 +2505,34 @@ usage: onecursor [doctor|advertise|demo] [options]
                             })
                             .collect(),
                     ));
+                    v.push(Block::Heading("Layouts".into()));
+                    if self.settings.layouts.is_empty() {
+                        v.push(Block::Note(
+                            "Save this desk as a layout, then arrange another for elsewhere. Switching puts every device back where it sat.".into(),
+                        ));
+                    } else {
+                        v.push(Block::Group(
+                            self.settings
+                                .layouts
+                                .iter()
+                                .enumerate()
+                                .map(|(i, l)| {
+                                    let current = self.settings.layout.as_deref() == Some(&l.name);
+                                    let trailing = if current { vec![Ctl::Status { text: "In use".into(), tone: Shade::Live }] } else { Vec::new() };
+                                    let n = l.places.iter().filter(|p| !p.hidden).count();
+                                    let f = Field::new(l.name.clone(), trailing).note(format!("{n} device{}", if n == 1 { "" } else { "s" }));
+                                    // Click a layout to switch to it.
+                                    if current { f } else { f.link(tag(A_LAYOUT_USE, 0, i)) }
+                                })
+                                .collect(),
+                        ));
+                    }
+                    let mut btns = vec![Ctl::Button { title: "Save as new…".into(), tag: tag(A_LAYOUT_NEW, 0, 0), look: BtnLook::Normal }];
+                    if let Some(i) = self.settings.layout.as_ref().and_then(|n| self.settings.layouts.iter().position(|l| &l.name == n)) {
+                        btns.push(Ctl::Button { title: "Rename…".into(), tag: tag(A_LAYOUT_RENAME, 0, i), look: BtnLook::Ghost });
+                        btns.push(Ctl::Button { title: "Delete".into(), tag: tag(A_LAYOUT_DELETE, 0, i), look: BtnLook::Danger });
+                    }
+                    v.push(Block::Buttons(btns));
                     v.push(Block::Heading("Tips".into()));
                     v.push(Block::Note("Push the pointer through a device's coloured line to move onto it; push back to return.".into()));
                     v.push(Block::Note("Drop a device on another's spot to share that edge, or beside another device to chain them.".into()));
@@ -2433,7 +2609,7 @@ usage: onecursor [doctor|advertise|demo] [options]
             let shown_note = if d.hidden {
                 "Hidden from this view. It still works as usual"
             } else if !self.settings.show_offline && !linked {
-                "Offline devices are hidden; turn on Show offline above"
+                "Offline devices are hidden; Show offline is in General"
             } else {
                 "Turn off to keep the view tidy"
             };
@@ -2717,6 +2893,7 @@ usage: onecursor [doctor|advertise|demo] [options]
                 Block::Heading("Move between screens".into()),
                 Block::Group(vec![
                     Field::new("Jump to device 1–9", vec![keys(&["⌃", "⌥", "1…9"])]).note("Press again to come back"),
+                    Field::new("Back to this Mac", vec![keys(&["⌃", "⌥", "0"])]).note("From any device, however many are stacked"),
                     Field::new("Toggle the last device", vec![keys(&["⌃", "⌥", "W"])]),
                     Field::new("Always return to the Mac", vec![keys(&["⌃", "⌃", "⌃"])]).note("Left Control three times. Works any time"),
                 ]),
@@ -2921,6 +3098,11 @@ usage: onecursor [doctor|advertise|demo] [options]
                 A_QUIT => self.begin_shutdown("quit from menu"),
                 A_SETTINGS => return Some(Deferred::OpenWindow(Page::General)),
                 A_OPEN => return Some(Deferred::OpenWindow(Page::Arrange)),
+                A_LAYOUT_MENU => {
+                    // Same as choosing it at the top of Arrange.
+                    let _ = self.on_window(arrange::Event::Form(tag(A_LAYOUT, 0, 0), val as f64));
+                    runloop::after(0.0, refresh_window);
+                }
                 A_ADD_MENU => {
                     self.ui_selected = None;
                     self.ui_adding = true;
@@ -2981,6 +3163,12 @@ usage: onecursor [doctor|advertise|demo] [options]
                     checked: false,
                     enabled: linked && !self.settings.paused,
                 });
+            }
+            if !self.settings.layouts.is_empty() {
+                v.push(MenuEntry::Separator);
+                for (i, l) in self.settings.layouts.iter().enumerate() {
+                    v.push(MenuEntry::check(l.name.clone(), tag(A_LAYOUT_MENU, 0, i), self.settings.layout.as_deref() == Some(&l.name)));
+                }
             }
             v.push(MenuEntry::Separator);
             v.push(MenuEntry::item("Add a device…", tag(A_ADD_MENU, 0, 0)));
@@ -3525,6 +3713,7 @@ usage: onecursor [doctor|advertise|demo] [options]
                 ui_adding: false,
                 ui_add_kind: 0,
                 ui_new: None,
+                ui_animate: std::cell::RefCell::new(false),
                 adding_told: false,
                 secure_off_since: None,
                 activity: VecDeque::new(),
@@ -3734,6 +3923,17 @@ usage: onecursor [doctor|advertise|demo] [options]
                 ("Retry in 2m".into(), false, false)
             );
             assert_eq!(App::classic_status_label(ClassicLinkState::Idle), ("Offline".into(), false, false));
+        }
+
+        #[test]
+        fn the_newest_emoji_pick_wins_and_stays_whole() {
+            assert_eq!(last_symbol("🚀🎧"), "🎧");
+            assert_eq!(last_symbol("💼"), "💼");
+            assert_eq!(last_symbol("🚀👩‍💻"), "👩‍💻", "a joined emoji stays whole");
+            assert_eq!(last_symbol("⭐👍🏽"), "👍🏽", "with its skin tone");
+            assert_eq!(last_symbol("💼🖥️"), "🖥️", "with its variation selector");
+            assert_eq!(last_symbol("🚀🇮🇳"), "🇮🇳", "a flag is two letters");
+            assert_eq!(last_symbol(""), "");
         }
 
         #[test]

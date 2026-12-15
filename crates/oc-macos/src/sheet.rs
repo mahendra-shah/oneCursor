@@ -16,7 +16,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSBezierPath, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextFieldDelegate, NSView,
+    NSBezierPath, NSControl, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSTextFieldDelegate, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 
@@ -260,6 +260,18 @@ define_class!(
             };
             (self.ivars().on_text)(field.tag() as u32, field.stringValue().to_string());
         }
+
+        /// Return or Escape: done typing (what was typed is already saved).
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn do_command(&self, control: &NSControl, _tv: &AnyObject, sel: objc2::runtime::Sel) -> objc2::runtime::Bool {
+            if sel == sel!(insertNewline:) || sel == sel!(cancelOperation:) {
+                if let Some(w) = control.window() {
+                    w.makeFirstResponder(None);
+                }
+                return objc2::runtime::Bool::YES;
+            }
+            objc2::runtime::Bool::NO
+        }
     }
 
     unsafe impl NSTextFieldDelegate for TextRelay {}
@@ -358,6 +370,10 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
             let p = self.convertPoint_fromView(e.locationInWindow(), None);
+            // A click anywhere else on the page finishes typing in a field.
+            if let Some(w) = self.window() {
+                w.makeFirstResponder(None);
+            }
             let found = self.ivars().hits.borrow().iter().position(|h| inside(h.r, p));
             let Some(i) = found else { return };
             let (tag, select, slider) = {
@@ -564,7 +580,7 @@ fn block_h(b: &Block, w: f64, first: bool) -> f64 {
             items.len().div_ceil(cols) as f64 * (172.0 + GAP) - GAP
         }
         Block::Buttons(_) => 14.0 + 28.0 + 6.0,
-        Block::Identity { .. } => 24.0 + ID_BADGE + 12.0 + 26.0 + 24.0,
+        Block::Identity { picks, .. } => identity_h(picks.len(), w),
     }
 }
 
@@ -620,6 +636,21 @@ fn row(f: &Field, w: f64) -> Row {
 
 /// The badge on the identity block.
 const ID_BADGE: f64 = 60.0;
+/// Symbol chips on the identity block: size and pitch.
+const ID_CHIP: f64 = 26.0;
+const ID_STEP: f64 = 30.0;
+
+/// Chips per row on an identity block `w` wide, and how many rows `n` symbols take
+/// (plus the initials chip and "More…", which is two chips wide).
+fn identity_grid(n: usize, w: f64) -> (usize, usize) {
+    let cols = (((w - 28.0 + (ID_STEP - ID_CHIP)) / ID_STEP).floor() as usize).max(4);
+    (cols, (n + 3).div_ceil(cols))
+}
+
+fn identity_h(n: usize, w: f64) -> f64 {
+    let (_, rows) = identity_grid(n, w);
+    12.0 + ID_BADGE + 14.0 + rows as f64 * ID_STEP + 10.0
+}
 
 /// Where a one-column step's title and body start, past its number.
 const STEP_INDENT: f64 = 46.0;
@@ -789,9 +820,11 @@ fn paint_block(b: &Block, x: f64, y: f64, w: f64, first: bool, hits: &mut Vec<Hi
             }
         }
         Block::Identity { name, symbol, color, picks, name_tag, symbol_tag, pick_tag, more_tag } => {
-            let (y, c) = (y + 12.0, *color);
-            panel(nsrect(x, y - 12.0, w, ID_BADGE + 12.0 + 26.0 + 24.0));
-            // The badge, as the canvas and the connection cards show it.
+            let c = *color;
+            panel(nsrect(x, y, w, identity_h(picks.len(), w)));
+            let y = y + 12.0;
+            // The badge, as the canvas and the connection cards show it. Clicking it
+            // opens the emoji viewer, like "More…".
             let b = nsrect(x + 14.0, y, ID_BADGE, ID_BADGE);
             let p = rounded(b, ID_BADGE * 0.26);
             fill_path(&p, c, 0.16);
@@ -803,54 +836,58 @@ fn paint_block(b: &Block, x: f64, y: f64, w: f64, first: bool, hits: &mut Vec<Hi
             let h = f.font.ascender() - f.font.descender();
             let mw = text_w(&mark, &f).min(ID_BADGE);
             text(&mark, b.origin.x + (ID_BADGE - mw) / 2.0, b.origin.y + (ID_BADGE - h) / 2.0, &f, col, 1.0, ID_BADGE);
-            // Name, then the symbol choices under it.
+            hits.push(Hit { r: b, tag: *more_tag, kind: HitKind::Value(0.0) });
+            // The name beside it.
             let rx = x + 14.0 + ID_BADGE + 14.0;
             let rw = (x + w - 14.0 - rx).max(60.0);
-            let nr = nsrect(rx, y + (ID_BADGE - 26.0) / 2.0, rw, 26.0);
-            let np = rounded(nr, 5.0);
+            text("Name", rx, y + 6.0, &sans(11.0, false), LABEL, 1.0, rw);
+            let nr = nsrect(rx, y + 24.0, rw, 28.0);
+            let np = rounded(nr, 6.0);
             fill_path(&np, CTL, 1.0);
             stroke_path(&np, CTL_LINE, 1.0, 1.0);
             hits.push(Hit { r: nr, tag: *name_tag, kind: HitKind::Input { text: name.clone(), placeholder: "Device name".into() } });
-            // The symbols, full width under the badge.
-            let (rx, rw) = (x + 14.0, w - 28.0);
-            let cy = y + ID_BADGE + 12.0 + 13.0;
-            let chip = 24.0;
-            let step = 28.0;
-            // Room for: initials, as many picks as fit, the "more" chip and the custom field.
-            let fit = (((rw - 34.0 + 4.0) / step).floor() as usize).saturating_sub(2).min(picks.len());
+            // Symbols: initials, every pick, then "More…" for any emoji at all.
+            let (cols, _) = identity_grid(picks.len(), w);
+            let gx = x + 14.0;
+            let gy = y + ID_BADGE + 14.0;
+            let cell = |i: usize, span: usize| {
+                nsrect(gx + (i % cols) as f64 * ID_STEP, gy + (i / cols) as f64 * ID_STEP, ID_CHIP + (span - 1) as f64 * ID_STEP, ID_CHIP)
+            };
             let current = symbol.as_deref().unwrap_or("");
-            let chip_at = |i: usize| nsrect(rx + i as f64 * step, cy - chip / 2.0, chip, chip);
             let paint_chip = |r: NSRect, on: bool| {
-                let p = rounded(r, 6.0);
+                let p = rounded(r, 7.0);
                 fill_path(&p, if on { 0x2e2614 } else { CTL }, 1.0);
                 stroke_path(&p, if on { AMBER } else { CTL_LINE }, 1.0, if on { 1.5 } else { 1.0 });
             };
-            // Initials (no symbol).
-            let r0 = chip_at(0);
+            let r0 = cell(0, 1);
             paint_chip(r0, current.is_empty());
-            let af = sans(10.5, true);
-            text("Aa", r0.origin.x + (chip - text_w("Aa", &af)) / 2.0, r0.origin.y + 5.0, &af, TEXT, 1.0, chip);
+            let af = sans(11.0, true);
+            text("Aa", r0.origin.x + (ID_CHIP - text_w("Aa", &af)) / 2.0, r0.origin.y + 6.0, &af, TEXT, 1.0, ID_CHIP);
             hits.push(Hit { r: r0, tag: *pick_tag, kind: HitKind::Value(0.0) });
-            for (i, e) in picks.iter().take(fit).enumerate() {
-                let r = chip_at(i + 1);
+            for (i, e) in picks.iter().enumerate() {
+                let r = cell(i + 1, 1);
                 paint_chip(r, current == e.as_str());
-                let ef = sans(14.0, false);
-                text(e, r.origin.x + (chip - text_w(e, &ef)) / 2.0, r.origin.y + 3.0, &ef, TEXT, 1.0, chip);
+                let ef = sans(15.0, false);
+                text(e, r.origin.x + (ID_CHIP - text_w(e, &ef)) / 2.0, r.origin.y + 3.5, &ef, TEXT, 1.0, ID_CHIP);
                 hits.push(Hit { r, tag: *pick_tag, kind: HitKind::Value((i + 1) as f64) });
             }
-            // Any other emoji: the picker types into a small field of its own.
-            let custom = !current.is_empty() && !picks.iter().take(fit).any(|e| e == current);
-            let rm = chip_at(fit + 1);
-            paint_chip(rm, false);
-            let mf = sans(12.0, true);
-            text("…", rm.origin.x + (chip - text_w("…", &mf)) / 2.0, rm.origin.y + 3.5, &mf, MUTED, 1.0, chip);
+            // "More…" two chips wide, on the same row when there's room.
+            let k = picks.len() + 1;
+            let k = if k % cols == cols - 1 { k + 1 } else { k };
+            let rm = cell(k, 2);
+            let custom = !current.is_empty() && !picks.iter().any(|e| e == current);
+            paint_chip(rm, custom);
+            let mf = sans(11.5, true);
+            let label = if custom { format!("{current} More") } else { "More…".to_string() };
+            let lw = text_w(&label, &mf);
+            text(&label, rm.origin.x + (rm.size.width - lw) / 2.0, rm.origin.y + 6.0, &mf, if custom { TEXT } else { MUTED }, 1.0, rm.size.width);
             hits.push(Hit { r: rm, tag: *more_tag, kind: HitKind::Value(0.0) });
-            let ri = nsrect(rm.origin.x + step, cy - chip / 2.0, 34.0, chip);
-            paint_chip(ri, custom);
+            // The emoji viewer types into a text field: one that sits out of sight
+            // above the page, so a pick never shows up half-cut in a tiny box.
             hits.push(Hit {
-                r: ri,
+                r: nsrect(x, -400.0, 60.0, 24.0),
                 tag: *symbol_tag,
-                kind: HitKind::Input { text: if custom { current.to_string() } else { String::new() }, placeholder: "+".into() },
+                kind: HitKind::Input { text: current.to_string(), placeholder: String::new() },
             });
         }
         Block::Buttons(ctls) => {

@@ -365,8 +365,38 @@ pub struct Settings {
     /// Show devices that aren't connected in the Arrange view.
     #[serde(default = "yes")]
     pub show_offline: bool,
+    /// The layout in use: it keeps every change to where devices sit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// Saved arrangements ("Home desk", "Office"), each remembering where every
+    /// device sits; switching to one puts them all back there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<Layout>,
+}
+
+/// A saved arrangement of devices.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub name: String,
+    #[serde(default)]
+    pub places: Vec<Place>,
+}
+
+/// Where one device sits in a layout, by its Bluetooth identity (ids can change
+/// when a device is forgotten and added again).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Place {
+    pub peer: String,
+    pub edge: Edge,
+    pub span: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub landscape: bool,
 }
 
 fn yes() -> bool {
@@ -375,7 +405,15 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { feedback: Feedback::default(), paused: false, show_window: true, show_offline: true, devices: Vec::new() }
+        Settings {
+            feedback: Feedback::default(),
+            paused: false,
+            show_window: true,
+            show_offline: true,
+            layout: None,
+            devices: Vec::new(),
+            layouts: Vec::new(),
+        }
     }
 }
 
@@ -675,6 +713,87 @@ impl Settings {
             .collect()
     }
 
+    /// Where every device sits now, as a layout would remember it.
+    fn places(&self) -> Vec<Place> {
+        self.devices
+            .iter()
+            .map(|d| Place {
+                peer: d.peer.clone(),
+                edge: d.edge,
+                span: d.span,
+                beside: self.valid_parent(d).and_then(|p| self.by_id(p)).map(|p| p.peer.clone()),
+                hidden: d.hidden,
+                landscape: d.landscape,
+            })
+            .collect()
+    }
+
+    /// Save the desk as it is now under `name` (replacing a layout of that name) and
+    /// make it the layout in use.
+    pub fn save_layout(&mut self, name: &str) -> bool {
+        let name: String = name.trim().chars().take(30).collect();
+        if name.is_empty() {
+            return false;
+        }
+        let places = self.places();
+        match self.layouts.iter_mut().find(|l| l.name == name) {
+            Some(l) => l.places = places,
+            None => self.layouts.push(Layout { name: name.clone(), places }),
+        }
+        self.layout = Some(name);
+        true
+    }
+
+    /// The layout in use follows every change: call after anything moves.
+    pub fn remember_layout(&mut self) {
+        let Some(name) = self.layout.clone() else { return };
+        let places = self.places();
+        match self.layouts.iter_mut().find(|l| l.name == name) {
+            Some(l) => l.places = places,
+            None => self.layout = None,
+        }
+    }
+
+    /// Put every device where layout `name` has it. Devices it doesn't know (added
+    /// since) stay where they are. Returns false for an unknown layout.
+    pub fn use_layout(&mut self, name: &str) -> bool {
+        self.remember_layout();
+        let Some(l) = self.layouts.iter().find(|l| l.name == name).cloned() else { return false };
+        let ids: std::collections::BTreeMap<String, TargetId> = self.devices.iter().map(|d| (d.peer.clone(), d.id)).collect();
+        for p in &l.places {
+            let parent = p.beside.as_ref().and_then(|b| ids.get(b).copied());
+            if let Some(d) = self.devices.iter_mut().find(|d| d.peer == p.peer) {
+                d.edge = p.edge;
+                d.span = p.span;
+                d.parent = parent;
+                d.hidden = p.hidden;
+                d.landscape = p.landscape;
+            }
+        }
+        self.layout = Some(l.name);
+        true
+    }
+
+    pub fn delete_layout(&mut self, name: &str) {
+        self.layouts.retain(|l| l.name != name);
+        if self.layout.as_deref() == Some(name) {
+            self.layout = None;
+        }
+    }
+
+    pub fn rename_layout(&mut self, old: &str, new: &str) -> bool {
+        let new: String = new.trim().chars().take(30).collect();
+        if new.is_empty() || self.layouts.iter().any(|l| l.name == new) {
+            return false;
+        }
+        let Some(l) = self.layouts.iter_mut().find(|l| l.name == old) else { return false };
+        l.name = new.clone();
+        if self.layout.as_deref() == Some(old) {
+            self.layout = Some(new);
+        }
+        true
+    }
+
     /// "Right edge", "Right edge · top half", "Right of iPhone" — for menus and logs.
     pub fn placement_label(&self, d: &Device) -> String {
         let part = if d.span == whole() { String::new() } else { format!(" · {}", d.edge.span_label(d.span).to_lowercase()) };
@@ -824,6 +943,42 @@ mod tests {
         assert!(!s.set_parent(3, Some(2)));
         s.forget(1);
         assert_eq!(s.by_id(2).unwrap().parent, None, "forgetting a parent frees its children");
+    }
+
+    #[test]
+    fn layouts_put_every_device_back_and_follow_changes() {
+        let mut s = three_ios();
+        s.set_edge(1, Edge::Left);
+        assert!(s.set_parent(2, Some(1)));
+        assert!(s.save_layout("Home"));
+        let home = s.devices.clone();
+        // Rearrange for the office, saved as its own layout.
+        s.set_parent(2, None);
+        s.set_edge(2, Edge::Top);
+        s.set_span(3, SPANS[1]);
+        assert!(s.save_layout("Office"));
+        let office = s.devices.clone();
+        assert!(s.use_layout("Home"));
+        assert_eq!(s.devices, home, "switching back puts everything where it was");
+        assert_eq!(s.layout.as_deref(), Some("Home"));
+        // The layout in use keeps later changes.
+        s.devices[0].hidden = true;
+        s.remember_layout();
+        s.use_layout("Office");
+        assert_eq!(s.devices, office);
+        s.use_layout("Home");
+        assert!(s.devices[0].hidden, "Home remembered the change made while it was in use");
+        // Saved to disk and back.
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(back, s);
+        assert!(back.layouts.iter().any(|l| l.name == "Office"));
+        // Rename and delete.
+        assert!(s.rename_layout("Home", "Home desk"));
+        assert_eq!(s.layout.as_deref(), Some("Home desk"));
+        assert!(!s.rename_layout("Office", "Home desk"), "names stay unique");
+        s.delete_layout("Home desk");
+        assert_eq!(s.layout, None);
+        assert!(!s.use_layout("Home desk"));
     }
 
     #[test]

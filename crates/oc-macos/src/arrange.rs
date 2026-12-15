@@ -131,6 +131,8 @@ pub struct Model {
     /// Devices left out of the canvas (hidden, or offline while offline ones are hidden).
     pub hidden: usize,
     pub meter: Meter,
+    /// Glide the devices to their new places (a layout was chosen).
+    pub animate: bool,
 }
 
 pub enum Event {
@@ -480,6 +482,17 @@ struct CanvasState {
     frozen: Option<Xf>,
     /// Devices not drawn (for the status bar).
     hidden: usize,
+    /// A glide in progress (a layout was chosen): when it started, and where each
+    /// device was drawn before.
+    glide: Option<(std::time::Instant, HashMap<u32, Rect>)>,
+}
+
+/// How long devices take to glide to a layout's places.
+const GLIDE_S: f64 = 0.45;
+
+fn lerp_rect(a: Rect, b: Rect, t: f64) -> Rect {
+    let l = |x: f64, y: f64| x + (y - x) * t;
+    Rect::new(l(a.x, b.x), l(a.y, b.y), l(a.w, b.w), l(a.h, b.h))
 }
 
 impl CanvasState {
@@ -568,6 +581,10 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
+            // Clicking the canvas finishes typing in the inspector.
+            if let Some(w) = self.window() {
+                w.makeFirstResponder(None);
+            }
             let p = self.local(e);
             let hit = {
                 let st = self.ivars().st.borrow();
@@ -903,17 +920,42 @@ impl CanvasView {
         nsrect(0.0, 0.0, b.size.width.max(1.0), (b.size.height - STATUS).max(1.0))
     }
 
-    fn set(&self, displays: Vec<Display>, tiles: Vec<Tile>, selected: Option<u32>, hidden: usize) {
+    fn set(&self, displays: Vec<Display>, tiles: Vec<Tile>, selected: Option<u32>, hidden: usize, glide: bool) {
         let mut st = self.ivars().st.borrow_mut();
         if st.drag.is_some() {
             return; // never yank a tile out from under the pointer
         }
+        // Where everything is drawn now, to glide from (not with Reduce Motion on).
+        let from = (glide && !crate::notice::reduce_motion()).then(|| st.placed().into_iter().map(|(id, p)| (id, p.rect)).collect::<HashMap<_, _>>());
         st.hidden = hidden;
         st.displays = displays;
         st.tiles = tiles;
         st.selected = selected;
+        if let Some(from) = from {
+            st.glide = Some((std::time::Instant::now(), from));
+        }
+        let gliding = st.glide.is_some();
         drop(st);
         self.touch_all();
+        if gliding {
+            Self::glide_frame(objc2::Message::retain(self));
+        }
+    }
+
+    /// One frame of a glide: redraw, and come back for the next until it's done.
+    fn glide_frame(this: Retained<Self>) {
+        let done = {
+            let mut st = this.ivars().st.borrow_mut();
+            let done = st.glide.as_ref().is_none_or(|(t0, _)| t0.elapsed().as_secs_f64() >= GLIDE_S);
+            if done {
+                st.glide = None;
+            }
+            done
+        };
+        this.touch_all();
+        if !done {
+            crate::runloop::after(1.0 / 60.0, move || Self::glide_frame(this));
+        }
     }
 
     fn draw(&self) {
@@ -937,14 +979,27 @@ impl CanvasView {
         }
         fill_path(&grid, 0x2a2a2a, 1.0);
 
-        let placed = st.placed();
+        let mut placed = st.placed();
+        // Mid-glide: each device between where it was and where it's going (ease out).
+        let gliding = if let Some((t0, from)) = &st.glide {
+            let t = (t0.elapsed().as_secs_f64() / GLIDE_S).clamp(0.0, 1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            for (id, p) in placed.iter_mut() {
+                if let Some(a) = from.get(id) {
+                    p.rect = lerp_rect(*a, p.rect, e);
+                }
+            }
+            true
+        } else {
+            false
+        };
         let index = |id: u32| st.tiles.iter().position(|t| t.id == id).unwrap_or(0);
         let color = |id: u32| DEVICE_COLORS[index(id) % DEVICE_COLORS.len()];
         let dragging = st.drag.as_ref().map(|d| d.id);
         let moving = |id: u32| dragging.is_some_and(|g| g == id || descends(&st.tiles, id, g));
 
         // Beams: the part of the edge each device covers, fanning out to the device.
-        for t in st.tiles.iter().filter(|t| !moving(t.id)) {
+        for t in st.tiles.iter().filter(|t| !moving(t.id) && !gliding) {
             if let Some(p) = placed.get(&t.id) {
                 beam(&xf, p, t.edge, color(t.id), 0.07);
             }
@@ -972,7 +1027,7 @@ impl CanvasView {
         }
 
         // Portals: where the pointer crosses.
-        for t in st.tiles.iter().filter(|t| !moving(t.id)) {
+        for t in st.tiles.iter().filter(|t| !moving(t.id) && !gliding) {
             if let Some(p) = placed.get(&t.id) {
                 portal(&xf, p.portal, color(t.id), dragging.is_some());
             }
@@ -2145,7 +2200,7 @@ impl ArrangeWindow {
             f(size);
         }
         if arrange {
-            self.canvas.set(screens(self.mtm), m.tiles, m.selected, m.hidden);
+            self.canvas.set(screens(self.mtm), m.tiles, m.selected, m.hidden, m.animate);
         }
     }
 

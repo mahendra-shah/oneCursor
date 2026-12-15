@@ -36,13 +36,15 @@ When the pointer crosses a screen edge you've assigned to a device, your Mac's k
 - **Edge-warp:** each device sits on an edge of your screen (left, right, top or bottom). On iPhone and iPad the pointer appears at the matching height, both on the way in and on the way back.
 - **Several devices at once,** each with its own pointer speed, scroll direction and orientation.
 - **Share an edge:** a device can cover the whole edge, half of it or a third, so a phone and a tablet can both sit on your right.
-- **Chain devices:** put a device beside an iPhone or iPad instead of beside the Mac. The pointer flows Mac → iPhone → iPad and back without returning to the Mac in between. Chains continue only from iPhone and iPad, where oneCursor knows exactly where the pointer is.
+- **Chain devices:** put a device beside another device instead of beside the Mac. The pointer flows Mac → laptop → phone and back without returning to the Mac in between. On iPhone and iPad oneCursor knows exactly where the pointer is; on Android and Windows it estimates it, so crossing to the next device takes a firm push at the far side.
+- **Layouts:** save the desk as a layout ("Home desk", "Office") and switch from the top of Arrange or the menu bar; every device glides back to where it sat. The layout in use remembers each change.
 - **Full input:** typing (by physical key position, so the device's own keyboard layout applies), click, tap-to-click, drag, scroll, and media/volume keys.
 - **Shortcuts:**
 
   | Shortcut | Action |
   |---|---|
   | `Ctrl` + `Option` + `1`…`9` | Jump straight to device 1–9 (press again to come back) |
+  | `Ctrl` + `Option` + `0` | Back to the Mac from any device, however many are chained |
   | `Ctrl` + `Option` + `W` | Toggle the last-used device |
   | `Left Ctrl` × 3 | Always return to the Mac (failsafe) |
   | `Ctrl` + `Option` + `V` (while on a device) | Type this Mac's clipboard text on the device, as keystrokes (US layout; any key stops it) |

@@ -271,6 +271,7 @@ const ARROW_DOWN: u8 = 0x51;
 const ARROW_UP: u8 = 0x52;
 const DIGIT_1: u8 = 0x1E;
 const DIGIT_9: u8 = 0x26;
+const DIGIT_0: u8 = 0x27;
 
 struct Slot {
     t: Target,
@@ -543,6 +544,15 @@ impl Engine {
             if u == key::V && remote && self.ctrl_held() && self.alt_held() {
                 self.key_owner[ui] = Some(Owner::Orphan);
                 self.paste_armed = true;
+                return Verdict::Swallow;
+            }
+
+            // Ctrl + Alt + 0: home. From any device, however deep in a chain, straight
+            // back to this computer, where the pointer left it. On this computer it's
+            // an ordinary key press.
+            if u == DIGIT_0 && remote && self.ctrl_held() && self.alt_held() {
+                self.key_owner[ui] = Some(Owner::Orphan);
+                self.exit(now, ExitReason::Hotkey, out);
                 return Verdict::Swallow;
             }
 
@@ -1779,6 +1789,29 @@ mod tests {
         chord(&mut e, 300.0, DIGIT_9, &mut out);
         assert!(!e.is_remote(), "no ninth device: nothing happens");
         assert!(out.iter().all(|c| !matches!(c, Command::Keyboard(r) if r.keys.iter().any(|&k| (DIGIT_1..=DIGIT_9).contains(&k)))));
+    }
+
+    #[test]
+    fn ctrl_alt_0_comes_home_from_deep_in_a_chain() {
+        let mut e = chain_engine((0.0, 1.0));
+        let mut out = vec![];
+        push_edge(&mut e, 0.0, &mut out);
+        let mut now = 10.0;
+        motion(&mut e, &mut now, 100.0, 0.0, 6, &mut out);
+        assert_eq!(e.active_target(), Some(2), "on the chained iPad, two devices away");
+        out.clear();
+        key(&mut e, now, key::LEFT_CTRL, true, &mut out);
+        key(&mut e, now + 1.0, key::LEFT_ALT, true, &mut out);
+        assert_eq!(key(&mut e, now + 2.0, DIGIT_0, true, &mut out), Verdict::Swallow);
+        assert!(!e.is_remote(), "back on this computer in one press");
+        assert!(out.iter().any(|c| matches!(c, Command::ExitRemote { reason: ExitReason::Hotkey, .. })));
+        assert_eq!(key(&mut e, now + 3.0, DIGIT_0, false, &mut out), Verdict::Swallow, "its release reaches no one");
+        key(&mut e, now + 4.0, key::LEFT_ALT, false, &mut out);
+        key(&mut e, now + 5.0, key::LEFT_CTRL, false, &mut out);
+        // On this computer the chord is left alone.
+        key(&mut e, now + 10.0, key::LEFT_CTRL, true, &mut out);
+        key(&mut e, now + 11.0, key::LEFT_ALT, true, &mut out);
+        assert_eq!(key(&mut e, now + 12.0, DIGIT_0, true, &mut out), Verdict::Pass);
     }
 
     // ----------------------------------------------------------------- D-pad
