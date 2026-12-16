@@ -7,12 +7,24 @@
 //!
 //! Everything runs on the main run loop: tap callbacks, CoreBluetooth delegate
 //! callbacks, menu actions and timers are serialized, so the engine needs no locks.
+//!
+//! The Windows host lives in `win/` (tray app; see win/mod.rs).
 
-#[cfg(not(target_os = "macos"))]
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {
-    eprintln!("This build only has the macOS backend. Windows/Linux backends come next (see SPEC.md §10).");
+    eprintln!("This build has the macOS and Windows backends only. A Linux backend comes next (see SPEC.md §10).");
     std::process::exit(2);
 }
+
+#[cfg(target_os = "windows")]
+fn main() {
+    win::main();
+}
+
+#[cfg(target_os = "windows")]
+mod win;
 
 #[cfg(target_os = "macos")]
 fn main() {

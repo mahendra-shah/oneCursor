@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/oc-hid", "crates/oc-engine", "crates/oc-config", "crates/oc-macos", "apps/onecursor"]
+members = ["crates/oc-hid", "crates/oc-engine", "crates/oc-config", "crates/oc-macos", "crates/oc-windows", "apps/onecursor"]
 
 [workspace.package]
 version = "0.2.0"
@@ -12,6 +12,7 @@ oc-hid = { path = "crates/oc-hid" }
 oc-engine = { path = "crates/oc-engine" }
 oc-config = { path = "crates/oc-config" }
 oc-macos = { path = "crates/oc-macos" }
+oc-windows = { path = "crates/oc-windows" }
 
 [profile.release]
 lto = "thin"

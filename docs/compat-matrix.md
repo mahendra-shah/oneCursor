@@ -85,3 +85,18 @@ Ways around it (in order of robustness):
 | P17 | Android phone (Redmi 13C 5G) | Never used the BLE HID service: bluetoothd logs show it pairs over classic (SSP, isDerivedFromLE:0) even from the "oneCursor" LE entry, then finds no HID in SDP. Fix: oneCursor publishes a classic HID SDP record (0x1124) and opens HIDP control 0x11 + interrupt 0x13 from the Mac the moment the phone links (phone-opened channels hit macOS HID host config timeouts). Verified: pointer, taps, typing on the Redmi; reconnect from the Mac with stale-attempt expiry. Also: per-device report layout (absolute map made Android ignore the mouse), device names from CoreBluetooth, subscription resync | Hardware, 2026-11-30 |
 
 Lessons for the Windows/Linux backends: always handle the radio going away (republish on power-on); keep everything slow out of the input-hook callback; tell users which name the host will display.
+
+## Windows host: Phase 0 spikes (2026-12-16)
+
+Rig: Windows 11 laptop, Intel Wireless Bluetooth (LE peripheral role, LE Secure Connections), one 1920×1080 display at 100 %, precision touchpad. Checked without a phone; device results follow below once tested.
+
+| # | Question | Result | Evidence |
+|---|---|---|---|
+| W1 | Can this adapter publish HID 0x1812 through WinRT `GattServiceProvider`? | ✅ Yes | Service and every characteristic created with `BluetoothError::Success` |
+| W2 | Advertising start | ✅ `Aborted` once, then `Started`, within 0.1 s (same as windows-ble-hid documents) | `AdvertisementStatusChanged` |
+| W3 | A report map with no static value, answered per device from `ReadRequested` (iPhone/iPad absolute layout, others plain) | ✅ Accepted by Windows; per-device answers still to be seen with a phone | Characteristic created; handler registered |
+| W4 | Does the low-level mouse hook report positions past a screen edge? | ✅ **Yes, unclamped**: pushing right at x = 1919 reports x = 1924–1926 while `GetCursorPos` stays 1919 (left edge: −4…−6). Movement is `hook point − GetCursorPos`, which also works while the cursor is parked | Injected relative moves, log-only hook |
+| W5 | Crossing, park and hide, input swallowed, Left Ctrl ×3 back | ✅ Cursor parks 2 px inside the edge and every system cursor shape is blank; moves are swallowed (cursor stays put); failsafe returns and the shapes come back | Scripted run against a test-only always-connected device; cursor mask read back with `GetIconInfo` |
+| W6 | Input hooks on a thread sleeping in `MsgWaitForMultipleObjectsEx` (with a high-resolution timer for report slots) | ✅ Every event delivered (20/20) | Injected moves in a test build |
+| W7 | Footprint | 16.6 MB in the tray, 0.85 MB executable | Task Manager figure, release build |
+
