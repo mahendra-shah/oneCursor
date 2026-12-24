@@ -2342,4 +2342,20 @@ mod tests {
         assert_eq!(v.len(), 8);
         assert!(v.iter().skip(1).step_by(2).all(|(_, c)| *c == Command::Keyboard(KeyboardReport::EMPTY)));
     }
+
+    #[test]
+    fn opening_a_page_uses_each_systems_shortcut_and_lets_go_of_every_key() {
+        let url = "https://192.168.1.20:47110/ab3cd4ef";
+        for (os, held, typed) in [(Os::Windows, [0xE3u8, 0x15], url.to_string()), (Os::Mac, [0xE3, 0x2C], url.to_string()), (Os::Linux, [0xE2, 0x3B], format!("xdg-open {url}"))] {
+            let v: Vec<_> = opening_script(10.0, os, url).into();
+            assert!(v.windows(2).all(|w| w[0].0 <= w[1].0), "in order");
+            assert_eq!(v[1].1, Command::Keyboard(KeyboardReport::from_held(held)));
+            assert_eq!(v[3].1, Command::Keyboard(KeyboardReport::EMPTY));
+            let (text, n, skipped) = typing_script(0.0, &typed);
+            assert_eq!((n, skipped), (typed.chars().count(), 0));
+            assert!(v[4..v.len() - 2].iter().map(|c| &c.1).eq(text.iter().map(|c| &c.1)));
+            assert_eq!(v[v.len() - 2].1, Command::Keyboard(KeyboardReport::from_held([0x28])));
+            assert_eq!(v[v.len() - 1].1, Command::Keyboard(KeyboardReport::EMPTY));
+        }
+    }
 }

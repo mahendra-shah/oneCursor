@@ -410,7 +410,7 @@ fn answer(s: &mut impl Write, status: &str, kind: &str, body: &str) -> std::io::
 }
 
 fn html(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;").replace('\\', "&#92;")
 }
 
 fn serve(c: TcpStream, tls: Arc<rustls::ServerConfig>, sessions: &Sessions) -> std::io::Result<()> {
@@ -642,6 +642,15 @@ mod tests {
         let b = [&[0, 0, 0, 2, 1, 7, 8][..], &[0, 0, 0, 0, 0], &[0, 0, 0, 9, 2, 1]].concat();
         assert_eq!(pieces(&b), vec![(1, &[7u8, 8][..]), (0, &[][..])]);
         assert!(pieces(&[0, 0, 0, 0]).is_empty());
+    }
+
+    #[test]
+    fn addresses_are_ones_another_device_can_reach() {
+        // None at all on a PC without a network.
+        for a in addresses() {
+            assert!(crate::system::dry() || !a.is_loopback() && !a.is_link_local() && !a.is_unspecified(), "{a}");
+        }
+        println!("{} address(es)", addresses().len());
     }
 
     #[test]

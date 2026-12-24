@@ -443,6 +443,9 @@ pub fn main() {
         }
         return;
     }
+    if args.first().map(String::as_str) == Some(oc_windows::screen::cast::CAST_ARG) {
+        return oc_windows::screen::cast::receiver();
+    }
     display::set_dpi_aware();
     unsafe {
         // This thread draws, opens menus and answers screen readers.

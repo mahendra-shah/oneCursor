@@ -11,7 +11,7 @@
 //! The windows live on a thread of their own, so a busy picture never holds up the
 //! pointer or the oneCursor window.
 
-mod cast;
+pub mod cast;
 mod video;
 mod web;
 
@@ -209,6 +209,10 @@ impl Feed {
         (self.tell)(ScreenEvent::Log(s));
     }
 
+    pub(crate) fn now(&self) -> State {
+        self.state.lock().map(|s| s.clone()).unwrap_or(State::Ended)
+    }
+
     pub(crate) fn closed(&self) -> bool {
         self.closed.load(SeqCst)
     }
@@ -225,6 +229,24 @@ impl Feed {
         {
             s.push(v);
         }
+    }
+}
+
+impl cast::Out for Feed {
+    fn frame(&self, f: Frame) {
+        Feed::frame(self, f);
+    }
+
+    fn state(&self, s: State) {
+        Feed::state(self, s);
+    }
+
+    fn log(&self, s: String) {
+        Feed::log(self, s);
+    }
+
+    fn spare(&self) -> Vec<u8> {
+        Feed::spare(self)
     }
 }
 
@@ -1181,6 +1203,12 @@ fn dev(c: &str) -> String {
         }
         ("tap", Some(h), Some(t)) => {
             act(h, t.parse().unwrap_or(0));
+            String::new()
+        }
+        ("close", Some(h), _) => {
+            unsafe {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
             String::new()
         }
         ("size", Some(h), Some(s)) => {

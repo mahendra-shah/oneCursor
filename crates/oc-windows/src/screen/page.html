@@ -206,6 +206,8 @@ async function start() {
   say('');
   window.shareInfo = () => ({ way: link.way, codec: cfg && cfg.codec, jpeg: useJpeg || !enc, w, h, behind: link.behind(), waiting: link.waiting() });
 }
+// A browser needs seconds to answer this the first time: ask before it matters.
+encoderFor(1920, 1080);
 $('go').onclick = () => start().catch(e => { share && share.end(); $('go').disabled = false; say('Something went wrong: ' + e.message, true) });
 $('stop').onclick = () => share && share.end('You stopped sharing.');
 addEventListener('pagehide', () => share && share.end(''));
