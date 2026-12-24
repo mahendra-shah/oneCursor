@@ -28,7 +28,7 @@ a{color:var(--amber)}
 <p>Last changed 24 December 2026. It covers the oneCursor app for Windows, including the version in the Microsoft Store, which may have a different name there.</p>
 
 <div class="short">
-<p><strong>In short:</strong> the app passes what you type, click and scroll to your own device, and to nobody else. It has no account, no ads and no tracking. It never connects to the internet. The developer receives nothing from it.</p>
+<p><strong>In short:</strong> the app passes what you type, click and scroll to your own device, and to nobody else. If you choose to see a device's screen, its picture comes straight to this computer and is only shown. It has no account, no ads and no tracking. It never connects to the internet. The developer receives nothing from it.</p>
 </div>
 
 <h2>What the app handles, and why</h2>
@@ -36,20 +36,24 @@ a{color:var(--amber)}
 <li><strong>Keyboard, mouse and touchpad.</strong> The app sees the input of the computer it runs on, because it has to know when the pointer reaches the edge you chose, or when you press one of its shortcuts. While you are controlling another device, it sends your key presses, pointer movement, clicks, scrolling and touchpad gestures to that device. Input is used at that moment only. It is not recorded.</li>
 <li><strong>Copied text.</strong> When you press Ctrl+Alt+V while controlling a device, the app reads the text on the clipboard once and types it on that device. It does not read the clipboard at any other time, and does not keep the text.</li>
 <li><strong>Your devices.</strong> The app remembers the name, type and Bluetooth address of each device you add, and where you placed it, so that it works the next time.</li>
+<li><strong>A device's screen, if you ask to see it.</strong> When you open “See its screen” and agree on the other device, that device sends a picture of its screen (and, as a wireless display, its sound) to this computer. The app shows it in a window at that moment. It does not record it, keep it or pass it on. Sharing ends when you stop it on either side.</li>
 </ul>
 
 <h2>Who receives it</h2>
-<p>Only the device you paired yourself, directly over Bluetooth. The app asks for an encrypted Bluetooth connection for everything you type or point at. No data goes to the developer, to advertisers or to any other company.</p>
+<p>Only the device you paired yourself, directly over Bluetooth. The app asks for an encrypted Bluetooth connection for everything you type or point at.</p>
+<p>The picture of a device's screen travels the other way: from that device to this computer, over your own network or a direct Wi-Fi link between the two, never over the internet. For this, and only while such a window is open, the app waits for that device on your local network. The browser page it uses is encrypted with a certificate that this computer made for itself, which is why the browser warns you before it opens; the page's address contains a secret part. Use it on networks you trust.</p>
+<p>No data goes to the developer, to advertisers or to any other company.</p>
 
 <h2>What is stored, and where</h2>
-<p>Two things, both only on your computer:</p>
+<p>Three things, all only on your computer:</p>
 <ul>
 <li><strong>Settings:</strong> your devices, their places, and your choices in the app.</li>
 <li><strong>A log:</strong> what the program did, for finding faults: when it started, when devices connected, errors, screen sizes, the names of your devices. It never holds what you typed or copied. Nobody sees it unless you send it to someone.</li>
+<li><strong>A key</strong> for the page that receives a screen, made the first time you use it and locked to your Windows account.</li>
 </ul>
 
 <h2>Deleting it</h2>
-<p>“Remove device” in the app deletes what it knows about that device. Uninstalling the Microsoft Store version deletes its settings and log. If you installed the app another way, delete the oneCursor folders in <code>%APPDATA%</code> and <code>%LOCALAPPDATA%</code>.</p>
+<p>“Remove device” in the app deletes what it knows about that device. Uninstalling the Microsoft Store version deletes its settings, log and key. If you installed the app another way, delete the oneCursor folders in <code>%APPDATA%</code> and <code>%LOCALAPPDATA%</code>.</p>
 
 <h2>The Microsoft Store and Windows</h2>
 <p>If you get the app from the Microsoft Store, Microsoft handles the download under <a href="https://privacy.microsoft.com/privacystatement">its own privacy statement</a>. Depending on your Windows settings, Microsoft may collect crash and usage figures and show them to developers in a form that does not identify you. The app itself sends nothing.</p>

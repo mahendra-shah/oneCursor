@@ -5,7 +5,7 @@
 
 Example devices only, nothing of this PC's own; results in packaging/windows/listing/screenshots.
 """
-import os, shutil, subprocess, sys
+import os, shutil, struct, subprocess, sys, zlib
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
@@ -34,4 +34,26 @@ drive("a", *size, "wait 200", pic("1-arrange.png"), "tap iPad", "wait 100", pic(
       "looks light 1.15", "wait 100", pic("5-light.png"))
 drive("b", *size, "tap Add a device", "wait 100", "tap iPhone or iPad", "wait 100", pic("3-add.png"))
 drive("c", *size, "tap Effects", "wait 100", pic("4-effects.png"), "tap Shortcuts", "wait 100", pic("6-shortcuts.png"))
+drive("d", *size, "see 1", "wait 700", "screen size 1 1456 939", "screen show 1 " + os.path.join(here, "listing", "example-screen.jpg"), "wait 500",
+      "screen size 1 1456 939", "wait 200", "screen snap 1 " + os.path.join(out, "7-see-its-screen.png"))
+
+
+def squeeze(f):
+    """The app's own pictures are barely compressed."""
+    d = open(f, "rb").read()
+    i, parts, data = 8, [], b""
+    while i < len(d):
+        n = struct.unpack(">I", d[i:i + 4])[0]
+        kind, body = d[i + 4:i + 8], d[i + 8:i + 8 + n]
+        if kind == b"IDAT":
+            data += body
+        else:
+            parts.append((kind, body))
+        i += 12 + n
+    parts.insert(-1, (b"IDAT", zlib.compress(zlib.decompress(data), 9)))
+    open(f, "wb").write(d[:8] + b"".join(struct.pack(">I", len(b)) + k + b + struct.pack(">I", zlib.crc32(k + b)) for k, b in parts))
+
+
+for f in os.listdir(out):
+    squeeze(os.path.join(out, f))
 print("pictures in " + out)

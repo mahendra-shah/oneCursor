@@ -1218,6 +1218,16 @@ fn dev(c: &str) -> String {
             }
             String::new()
         }
+        ("show", Some(h), Some(f)) => match (with_view(h, |v| v.feed.clone()), std::fs::read(f)) {
+            (Some(feed), Ok(d)) => match video::jpeg(&d, &mut Vec::new()) {
+                Ok(p) => {
+                    feed.frame(p);
+                    String::new()
+                }
+                Err(e) => format!("FAILED: {e}"),
+            },
+            _ => "FAILED: no such picture".into(),
+        },
         ("play", Some(h), Some(f)) => {
             let feed = with_view(h, |v| v.feed.clone());
             let url = windows::Foundation::Uri::CreateUri(&HSTRING::from(*f));

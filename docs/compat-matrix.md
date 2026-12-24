@@ -110,3 +110,18 @@ Same laptop. Scripted runs against the built-in fake device; no phone was at han
 | W9 | Cross, park, Left Ctrl ×3 back | ✅ | Cursor position and shape read back at every step |
 | W10 | The program is killed while the pointer is on a device | ✅ The helper process puts the pointer's shapes back and ends | Forced kill, then the arrow read back with `GetIconInfo` |
 | W11 | Screen reader access | ✅ All controls listed, toggled and pressed through UI Automation | PowerShell `UIAutomationClient`; Narrator itself not tried |
+
+## Windows host: see its screen (2026-12-24)
+
+Same laptop, optimised build. The "other device" was a browser on the same PC, and a scripted wireless-display sender on the same PC. No second computer or phone was at hand, so Safari, Linux, a real phone, Wi-Fi Direct and the firewall question are still to be checked.
+
+| # | Question | Result | Evidence |
+|---|---|---|---|
+| W12 | Share from Chrome and Edge through the certificate warning | ✅ Exact colours, about 30 pictures/s at 2376×1274 | Test pattern read back from the window |
+| W13 | Delay from the other screen to this one, network left out | Median 84 ms (Chrome), 112 ms (Edge), 127 ms (JPEG fallback), 357 ms (video-element path that Safari and Firefox take) | A clock coded into the test pattern |
+| W14 | From agreeing in the browser to the first picture | About 2.5 s | Page timings, Chrome just started |
+| W15 | Share from Firefox | ✅ H.264, starts and stops | Playwright build of Firefox |
+| W16 | Wireless display from an ordinary desktop program | ✅ Works with no view once the event handlers are set. **One session per process, ever**, so the receiver is a helper process | Second session in one process never gets a device; with the helper every reopening works |
+| W17 | The sender ends politely, or vanishes | ✅ The window says so at once, or within about 5 s | Scripted sender, stopped or killed |
+| W18 | Two screens at once, turning, full screen, closing or quitting while live | ✅ Nothing left running | Scripted runs |
+| W19 | iPhone and iPad | ❌ Only AirPlay, whose protection has no published specification | Not built |
