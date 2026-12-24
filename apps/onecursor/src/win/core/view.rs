@@ -13,7 +13,7 @@ use super::store::{SIZES_PCT, ThemeChoice};
 use super::{
     A_ACCENT, A_ADD_DONE, A_ADD_KIND, A_ATTACH, A_CONNECT_SOUND, A_CONTROL, A_DEV_COLOUR, A_DOCTOR, A_EDGE, A_EMOJI, A_FORGET, A_GAMES, A_GLOW, A_KEYBOARD,
     A_KEYS, A_KIND, A_LANDSCAPE, A_LAYOUT, A_LAYOUT_DELETE, A_LAYOUT_NEW, A_LAYOUT_RENAME, A_LAYOUT_USE, A_LICENCES, A_LOG, A_LOGIN, A_NAME, A_OPEN_BT, A_PAIR,
-    A_PAUSE, A_PREVIEW, A_PRIVACY, A_QUIT, A_REFRESH_BT, A_REPORT, A_SAME, A_SCROLL, A_SELECT, A_SHOW_DEV, A_SHOW_OFFLINE, A_SHOWWIN, A_SIZE, A_SOUND,
+    A_PAUSE, A_PREVIEW, A_PRIVACY, A_QUIT, A_REFRESH_BT, A_REPORT, A_SAME, A_SCROLL, A_SEE, A_SELECT, A_SHOW_DEV, A_SHOW_OFFLINE, A_SHOWWIN, A_SIZE, A_SOUND,
     A_SPAN, A_SPEED, A_STYLE, A_SYMBOL, A_SYMBOL_PICK, A_SYMBOLS, A_TEXT_SIZE, A_THEME, A_TOUCH_DONE, A_TOUCHPAD_SETTINGS, A_TV, A_USE_EDGE, A_WEBSITE,
     A_WELCOME, App, EDGES, SIZES, SPEEDS, ToUi, layout_of, tag, untag,
 };
@@ -1093,7 +1093,11 @@ impl App {
             } else if linked && unknown {
                 // First say what it is.
             } else if linked {
-                v.push(Block::Buttons(vec![button("Control now", tag(A_CONTROL, d.id, 0), Look::Primary)]));
+                let mut b = vec![button("Control now", tag(A_CONTROL, d.id, 0), Look::Primary)];
+                if self.can_see(d) {
+                    b.push(button("See its screen", tag(A_SEE, d.id, 0), Look::Normal));
+                }
+                v.push(Block::Buttons(b));
                 v.push(Block::Note(if self.prefs.no_edge.contains(&d.peer) {
                     "Or use its shortcut. To come back, press the left Ctrl key three times.".into()
                 } else {
@@ -1120,6 +1124,22 @@ impl App {
         // It was given the other pointer layout before its type was known.
         if !unknown && linked && self.periph.served_layout(&d.peer).is_some_and(|t| t != layout_of(d)) {
             v.push(Block::Note("Turn Bluetooth off and on again on the device once: it still uses the pointer meant for another type of device.".into()));
+        }
+
+        // ---- its screen, here
+        let see = if self.can_see(d) && linked && !self.settings.paused {
+            None // The button is beside “Control now”.
+        } else if self.can_see(d) {
+            Some(("Open", if d.kind == DeviceKind::Computer { "In a window here, over your own network. Nothing to install there" } else { "In a window here, over Wi-Fi. Most phones can; Google Pixels can't" }))
+        } else if d.is_ios() {
+            Some(("", "Not possible yet. Apple devices send their screen only to AirPlay displays"))
+        } else {
+            None
+        };
+        if let Some((word, note)) = see {
+            v.push(Block::Heading("Screen".into()));
+            let ctl = if word.is_empty() { Vec::new() } else { vec![button(word, tag(A_SEE, d.id, 0), Look::Normal)] };
+            v.push(Block::Group(vec![Field::new("See its screen on this PC", ctl).note(note)]));
         }
 
         // ---- name
@@ -1454,6 +1474,8 @@ impl App {
         v.extend(q("The device doesn't list this PC", "Keep its Bluetooth page open for half a minute. If this PC is listed there from before, forget it and pair again. The status at the bottom left should say Ready."));
         v.extend(q("What Bluetooth does this PC need?", "An adapter that can act as a keyboard. Its makers call that the “Bluetooth LE peripheral role”. Many recent laptops have it. If yours doesn't, look for a USB adapter with Bluetooth 5 or later, and buy it where you can return it: the box rarely says. Turn the built-in Bluetooth off in Device Manager first, as Windows uses only one."));
         v.extend(q("The iPhone shows no pointer", "Turn on Settings › Accessibility › Touch › AssistiveTouch on the iPhone. An iPad shows it by itself."));
+        v.extend(q("Can I see the device's screen here?", "Yes, for computers and most Android phones and tablets: choose the device in Arrange, then “See its screen”. A computer shares it from its browser, an Android device as to a wireless display. The picture goes over your own network. Films and some banking apps stay black: they forbid it. iPhones and iPads can't yet, as Apple devices send their screen only to AirPlay displays."));
+        v.extend(q("The other computer can't open the sharing page", "Both must be on the same network, and guest networks often keep devices apart. If Windows asked whether to let oneCursor through its firewall, it must be allowed."));
         v.extend(q("Can it control my TV?", "Not yet. Android TV and Google TV mostly list only remotes and keyboards when they search, and to them a PC isn't one. If yours does list this PC, choose “Something else” when you add it."));
         v.extend(q("My Android phone pairs but never connects here", "Some Android phones insist on an older kind of Bluetooth that Windows doesn't let programs use as a keyboard. Close the Bluetooth page in Windows Settings, forget this PC on the phone, and pair once more; if it still doesn't connect, that phone can't be used."));
         v.extend(q("It says connected, but nothing moves", "On the device, turn Bluetooth off and on again. If that doesn't help, remove the device here, forget this PC on the device, and add it again."));
@@ -1462,7 +1484,7 @@ impl App {
         v.extend([
             Block::Heading("Your privacy".into()),
             Block::Note(
-                "While the pointer is on a device, oneCursor passes your keys, clicks, scrolling and touchpad gestures to that device, over encrypted Bluetooth. Copied text is read only when you press Ctrl+Alt+V there. None of it is recorded, and oneCursor never connects to the internet. Its settings and a log of what the program does (without anything you type) stay on this PC."
+                "While the pointer is on a device, oneCursor passes your keys, clicks, scrolling and touchpad gestures to that device, over encrypted Bluetooth. Copied text is read only when you press Ctrl+Alt+V there. None of it is recorded, and oneCursor never connects to the internet. When you ask to see a device's screen, its picture comes over your own network straight to this PC, is shown, and is not kept. Its settings and a log of what the program does (without anything you type) stay on this PC."
                     .into(),
             ),
             Block::Buttons(vec![button("Privacy policy", tag(A_PRIVACY, 0, 0), Look::Normal)]),

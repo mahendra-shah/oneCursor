@@ -24,6 +24,7 @@ use oc_windows::names::{Guess, guess};
 use super::store::{self, Prefs, Saver, ThemeChoice};
 use super::Done;
 use oc_windows::paint::Theme;
+use oc_windows::screen::{About, Os, ScreenEvent, Screens};
 use oc_windows::peripheral::{Air, Peripheral, PeripheralEvent, SendResult, masked, short};
 use oc_windows::tray::{MenuEntry, Status};
 use oc_windows::system;
@@ -133,6 +134,8 @@ pub const A_REPORT: u32 = 86;
 pub const A_LICENCES: u32 = 87;
 /// Open the window on its Help page.
 pub const A_HELP: u32 = 88;
+/// See a device's screen in a window here.
+pub const A_SEE: u32 = 89;
 
 const PRIVACY_URL: &str = "https://mahendra-shah.github.io/oneCursor/privacy.html";
 const WEBSITE_URL: &str = "https://mahendra-shah.github.io/oneCursor/";
@@ -176,6 +179,30 @@ pub fn typing_script(start: f64, text: &str) -> (VecDeque<(f64, Command)>, usize
         typed += 1;
     }
     (v, typed, skipped)
+}
+
+/// Key presses that open web page `url` in a computer's browser, as someone at its
+/// keyboard would: Windows' Run box, the Mac's Spotlight, Linux desktops' Alt+F2.
+pub fn opening_script(start: f64, os: Os, url: &str) -> VecDeque<(f64, Command)> {
+    const GUI: u8 = 0xE3;
+    const ALT: u8 = 0xE2;
+    const R: u8 = 0x15;
+    const SPACE: u8 = 0x2C;
+    const F2: u8 = 0x3B;
+    const ENTER: u8 = 0x28;
+    let (keys, text) = match os {
+        Os::Windows => ([GUI, R], url.to_string()),
+        Os::Mac => ([GUI, SPACE], url.to_string()),
+        Os::Linux => ([ALT, F2], format!("xdg-open {url}")),
+    };
+    let press = |t: f64, held: &[u8]| (t, Command::Keyboard(KeyboardReport::from_held(held.iter().copied())));
+    let mut v = VecDeque::from([press(start, &keys[..1]), press(start + 40.0, &keys), press(start + 120.0, &keys[..1]), press(start + 150.0, &[])]);
+    // Its box takes a moment to open, and another to take in what was typed.
+    let (typing, _, _) = typing_script(start + 1100.0, &text);
+    let done = typing.back().map_or(start, |(t, _)| *t) + 500.0;
+    v.extend(typing);
+    v.extend([press(done, &[ENTER]), press(done + TYPE_HOLD_MS, &[])]);
+    v
 }
 
 /// Layout a device should get: absolute pointer for iPhone/iPad, plain otherwise.
@@ -294,6 +321,8 @@ pub struct App {
     fake: BTreeSet<String>,
     /// Test driver: pretend Bluetooth state.
     dry_published: bool,
+    /// Windows showing devices' screens (made when the first is opened).
+    screens: Option<oc_windows::screen::Screens>,
     /// The oneCursor window's state (page, selection, …): see `view.rs`.
     view: view::ViewState,
     ui: UiLink,
@@ -542,6 +571,7 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         timer,
         fake: BTreeSet::new(),
         dry_published: true,
+        screens: None,
         view: view::ViewState::default(),
         ui,
         events,
@@ -626,6 +656,7 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         if a.cursor.is_parked() {
             a.cursor.restore(display::cursor_position());
         }
+        a.screens = None;
         a.periph.shutdown();
         a.ui.clone()
     });
@@ -740,6 +771,80 @@ impl App {
         if self.looks != Some(now) {
             self.looks = Some(now);
             self.ui.send(ToUi::Looks { theme: now.0, zoom: now.1, animate: now.2 });
+            if let Some(s) = &self.screens {
+                s.looks();
+            }
+        }
+    }
+
+    // ------------------------------------------------------ devices' screens
+
+    fn screen_about(&self, d: &Device) -> About {
+        use oc_windows::screen::Way::{Browser, Wireless};
+        About {
+            id: d.id,
+            peer: d.peer.clone(),
+            name: d.name.clone(),
+            ways: match d.kind {
+                DeviceKind::Android | DeviceKind::AndroidTablet => vec![Wireless],
+                DeviceKind::Computer | DeviceKind::Unknown => vec![Browser, Wireless],
+                // AirPlay only (iPhone, iPad), or a screen that is a television.
+                _ => Vec::new(),
+            },
+            linked: self.engine.is_linked(d.id) && !self.settings.paused,
+            active: self.engine.active_target() == Some(d.id),
+        }
+    }
+
+    /// Can this device's screen be shown here at all?
+    pub(super) fn can_see(&self, d: &Device) -> bool {
+        !self.screen_about(d).ways.is_empty()
+    }
+
+    fn see_screen(&mut self, id: TargetId) {
+        let Some(a) = self.settings.by_id(id).map(|d| self.screen_about(d)).filter(|a| !a.ways.is_empty()) else { return };
+        if self.screens.is_none() {
+            let (tx, wake) = (self.ui.core_tx.clone(), self.wake);
+            let dir = self.log_path.parent().map(PathBuf::from).unwrap_or_default();
+            self.screens = Screens::new(dir, move |e| {
+                let _ = tx.send(ToCore::Screen(e));
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(wake as *mut _)), WM_CORE_WAKE, WPARAM(0), LPARAM(0));
+                }
+            });
+        }
+        if let Some(s) = &mut self.screens {
+            log!("opening a window for the screen of {}", a.name);
+            s.open(a);
+        }
+    }
+
+    fn update_screens(&mut self) {
+        if self.screens.is_some() {
+            let v = self.settings.devices.iter().map(|d| self.screen_about(d)).collect();
+            if let Some(s) = &mut self.screens {
+                s.about(v);
+            }
+        }
+    }
+
+    fn on_screen(&mut self, e: ScreenEvent) {
+        match e {
+            ScreenEvent::Control(id) => self.on_menu(tag(A_CONTROL, id, 0)),
+            ScreenEvent::Back => self.on_menu(tag(A_BACK, 0, 0)),
+            ScreenEvent::OpenThere { id, os, url } => {
+                // Go there, as the browser's questions are answered there too.
+                self.on_menu(tag(A_CONTROL, id, 0));
+                if self.route != Some(id) {
+                    log!("could not go to {} to open the page", self.name_of(id));
+                    return;
+                }
+                log!("opening the sharing page on {} with its keyboard ({os:?})", self.name_of(id));
+                self.typing = opening_script(self.now() + 400.0, os, &url);
+                self.reschedule();
+            }
+            ScreenEvent::Closed(id) => log!("closed the window for the screen of {}", self.name_of(id)),
+            ScreenEvent::Log(s) => log!("{s}"),
         }
     }
 
@@ -816,6 +921,7 @@ impl App {
                 ToCore::Menu(t) => self.on_menu(t),
                 ToCore::Window(e) => self.on_window(e),
                 ToCore::Done(d) => self.on_done(d),
+                ToCore::Screen(e) => self.on_screen(e),
                 ToCore::LooksChanged => {
                     self.send_looks();
                     // The tray follows the taskbar's colour.
@@ -1510,6 +1616,7 @@ impl App {
                 self.sync_targets();
             }
             A_BACK => self.run_engine(|e, now, out| e.suspend(now, out)),
+            A_SEE => self.see_screen(id),
             A_TV => self.reconfigure(id, |s| {
                 if let Some(d) = s.by_id_mut(id) {
                     d.tv_control = if val == 1 { TvControl::Dpad } else { TvControl::Pointer };
@@ -1932,6 +2039,7 @@ impl App {
 
     /// Send the tray its icon state and menu (only when something changed).
     fn update_ui(&mut self) {
+        self.update_screens();
         let (status, tip) = self.status();
         let menu = self.menu_entries();
         let now = (status, tip, menu);
@@ -2086,6 +2194,19 @@ impl App {
                 self.go_live();
                 self.update_ui();
                 String::new()
+            }
+            // `see ID`: open its screen window; `screen …`: what is in them.
+            "see" => {
+                self.see_screen(id.unwrap_or(0));
+                String::new()
+            }
+            "screen" => self.screens.as_ref().map_or("no screen window is open".into(), |s| s.dev(c["screen".len()..].trim())),
+            "typed" => {
+                let mut t = String::new();
+                for (at, c) in &self.typing {
+                    t.push_str(&format!("{:.0} {c:?}\n", at - self.now()));
+                }
+                t
             }
             "devices" => self.settings.devices.iter().map(|d| format!("  #{} {} — {}, {}, {}", d.id, d.label(), d.kind.label(), self.settings.placement_label(d), self.peer_status(d).0)).collect::<Vec<_>>().join("\n"),
             "quit" => {

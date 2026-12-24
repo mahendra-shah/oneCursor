@@ -40,6 +40,8 @@ pub enum ToCore {
     Window(Event),
     /// Windows' colours, text size, contrast or animation settings may have changed.
     LooksChanged,
+    /// Something happened in a window that shows a device's screen.
+    Screen(oc_windows::screen::ScreenEvent),
     /// Work finished on a helper thread.
     Done(Done),
     /// The test driver: change the app's (pretend) state and answer.

@@ -257,6 +257,38 @@ fn shell_open(what: HSTRING) {
     });
 }
 
+/// Put text on this PC's clipboard. `h`: a window of the calling thread.
+pub fn set_clipboard_text(h: windows::Win32::Foundation::HWND, text: &str) -> bool {
+    use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+    let t: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(Some(h)).is_err() {
+            return false;
+        }
+        let done = EmptyClipboard().and_then(|_| GlobalAlloc(GMEM_MOVEABLE, t.len() * 2)).and_then(|g| {
+            let p = GlobalLock(g) as *mut u16;
+            if p.is_null() {
+                return Err(windows::core::Error::from_win32());
+            }
+            std::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
+            let _ = GlobalUnlock(g);
+            // The clipboard owns it from here on.
+            SetClipboardData(13, Some(HANDLE(g.0)))
+        });
+        let _ = CloseClipboard();
+        done.is_ok()
+    }
+}
+
+/// Control Panel's list of programs allowed through the firewall.
+pub fn open_firewall_apps() {
+    if dry() {
+        return would("open the firewall's list of allowed apps".into());
+    }
+    let _ = std::process::Command::new("control.exe").args(["/name", "Microsoft.WindowsFirewall", "/page", "pageConfigureApps"]).spawn();
+}
+
 /// Open a file or folder with its default app.
 pub fn open_path(p: &std::path::Path) {
     if dry() {

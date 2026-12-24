@@ -21,6 +21,7 @@ pub mod keymap;
 pub mod names;
 pub mod paint;
 pub mod peripheral;
+pub mod screen;
 pub mod sheet;
 pub mod snapshot;
 pub mod system;

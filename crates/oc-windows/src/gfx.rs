@@ -202,6 +202,9 @@ pub struct Gfx {
     brush: Option<ID2D1SolidColorBrush>,
     dash: Option<ID2D1StrokeStyle>,
     pub scale: f32,
+    /// Let the graphics card draw (moving pictures) rather than the processor.
+    gpu: bool,
+    picture: Option<(ID2D1Bitmap, u32, u32)>,
     /// Text drawn in this picture, for screen readers (`None`: nobody is listening).
     said: RefCell<Option<Vec<Said>>>,
     quiet: std::cell::Cell<bool>,
@@ -216,7 +219,46 @@ struct Said {
 
 impl Gfx {
     pub fn new(hwnd: HWND) -> windows::core::Result<Self> {
-        Ok(Gfx { hwnd, shared: shared()?, rt: None, brush: None, dash: None, scale: 1.0, said: RefCell::new(None), quiet: std::cell::Cell::new(false) })
+        Ok(Gfx { hwnd, shared: shared()?, rt: None, brush: None, dash: None, scale: 1.0, gpu: crate::system::dev_env("ONECURSOR_GPU").is_some(), picture: None, said: RefCell::new(None), quiet: std::cell::Cell::new(false) })
+    }
+
+    /// For a window that shows video.
+    pub fn for_video(hwnd: HWND) -> windows::core::Result<Self> {
+        Ok(Gfx { gpu: true, ..Self::new(hwnd)? })
+    }
+
+    /// The next picture to show: BGRA, `w * 4` bytes a row. False: it must be given
+    /// again (the drawing surface was lost).
+    pub fn set_picture(&mut self, w: u32, h: u32, px: &[u8]) -> bool {
+        if self.ensure().is_err() || w == 0 || h == 0 || px.len() < (w * h * 4) as usize {
+            return false;
+        }
+        let Some(rt) = &self.rt else { return false };
+        unsafe {
+            if !self.picture.as_ref().is_some_and(|(_, a, b)| (*a, *b) == (w, h)) {
+                let props = D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                };
+                self.picture = rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props).ok().map(|b| (b, w, h));
+            }
+            self.picture.as_ref().is_some_and(|(b, _, _)| b.CopyFromMemory(None, px.as_ptr() as _, w * 4).is_ok())
+        }
+    }
+
+    pub fn has_picture(&self) -> bool {
+        self.picture.is_some()
+    }
+
+    pub fn forget_picture(&mut self) {
+        self.picture = None;
+    }
+
+    pub fn draw_picture(&self, r: R) {
+        if let (Some(rt), Some((b, _, _))) = (&self.rt, &self.picture) {
+            unsafe { rt.DrawBitmap(b, Some(&r.d2d()), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) };
+        }
     }
 
     /// Start a fresh list of the words drawn (or keep none).
@@ -276,7 +318,7 @@ impl Gfx {
         self.measure();
         if self.rt.is_none() {
             let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: if crate::system::dev_env("ONECURSOR_GPU").is_some() { D2D1_RENDER_TARGET_TYPE_DEFAULT } else { D2D1_RENDER_TARGET_TYPE_SOFTWARE },
+                r#type: if self.gpu { D2D1_RENDER_TARGET_TYPE_DEFAULT } else { D2D1_RENDER_TARGET_TYPE_SOFTWARE },
                 pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                 ..Default::default()
             };
@@ -311,6 +353,7 @@ impl Gfx {
     pub fn release(&mut self) {
         self.rt = None;
         self.brush = None;
+        self.picture = None;
     }
 
     pub fn begin(&mut self) -> bool {
