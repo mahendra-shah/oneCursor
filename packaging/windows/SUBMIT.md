@@ -1,15 +1,16 @@
 # Putting the app in the Microsoft Store
 
-**First of all:** merge the branch `windows-host` into `main` on GitHub. The privacy page is on the internet only after that, and both the app and the Store need it.
-
 Everything to type into Partner Center, in the order it asks. Text in boxes can be copied as it is.
-Replace **PointerHop** if you reserve another name.
+The name is **oneCursor**. If the Store makes you take another one (section 1), replace it everywhere below.
 
 ## 1. Reserve the name
 
 partner.microsoft.com/dashboard › Apps and games › **New product** › **MSIX or PWA app** › type the name › **Check availability** › **Reserve product name**.
 
-"OneCursor" is taken: another company sells an app with that name and the same purpose in the Store (ID 9NQZFN1N0VTR). The Store refuses a second app with that name.
+**Do this before anything else.** Another company, BEE THE TECH, already sells "OneCursor" in the Store for the same purpose (ID 9NQZFN1N0VTR). Store names must be unique, so expect "already in use", unless you reserved the name earlier. Then either:
+
+- reserve a different name and use it in the command in section 2; the app, package and pictures all follow it, or
+- if you hold a trademark or other legal right to the name, contact Microsoft from the same page.
 
 ## 2. Build the upload file
 
@@ -24,10 +25,10 @@ Open your app › **Product management › Product identity**. Copy the three va
 In PowerShell, in the project folder (one line):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\windows\build-store.ps1 -Name "PointerHop" -IdentityName "PASTE" -Publisher "CN=PASTE" -PublisherName "PASTE" -Screenshots
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-store.ps1 -Name "oneCursor" -IdentityName "PASTE" -Publisher "CN=PASTE" -PublisherName "PASTE" -Screenshots
 ```
 
-Result: `target\store\out\PointerHop_1.0.0.0.msixupload`. You need no certificate; the Store signs it.
+Result: `target\store\out\oneCursor_1.0.0.0.msixupload`. You need no certificate; the Store signs it.
 The pictures in `packaging\windows\listing\screenshots` are made again with the final name.
 
 ## 3. Try the package on your PC
@@ -45,7 +46,7 @@ A warning that the program file is not signed is expected and does not stop the 
 | Field | Answer |
 |---|---|
 | Markets | All |
-| Audience | Public. (Private audience is a good way to try it with a few people first.) |
+| Audience | Public |
 | Discoverability | Available and discoverable |
 | Base price | Free |
 | Free trial | No |
@@ -64,7 +65,7 @@ A warning that the program file is not signed is expected and does not stop the 
 | Generative AI, pen, purchases | No |
 | System requirements, minimum | Bluetooth, keyboard, mouse |
 
-The privacy link works only once `docs/privacy.html` is on the `main` branch. Open it in a browser before you submit.
+Open the privacy link in a browser before you submit: the Store refuses a dead one.
 
 ## 6. Age ratings
 
@@ -76,7 +77,7 @@ Drop in the `.msixupload` file. Leave only **Windows 10/11 Desktop** ticked.
 
 ## 8. Store listing (English, United States)
 
-**Product name:** PointerHop
+**Product name:** oneCursor
 
 **Short description**
 
@@ -189,6 +190,7 @@ Done with the installed package from section 3. If a line fails, don't submit ye
 - [ ] iPhone: three-finger swipe up goes Home (set these swipes to Nothing in Windows' touchpad settings first)
 - [ ] Android phone: pairs **and** shows Connected. If it doesn't, change the Android lines in the description
 - [ ] Mac: pairs, cross, type
+- [ ] Linux computer: pairs, cross, type
 - [ ] Turn Bluetooth off and on in Windows: the phone comes back by itself
 - [ ] Close the lid or let the PC sleep, wake it: the phone comes back
 - [ ] Restart the PC with **Start with Windows** on: the app is near the clock, the phone comes back
