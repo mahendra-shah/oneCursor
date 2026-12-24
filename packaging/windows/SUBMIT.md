@@ -57,7 +57,7 @@ A warning that the program file is not signed is expected and does not stop the 
 |---|---|
 | Category | Utilities + tools |
 | Secondary category | Productivity |
-| Does it access, collect or transmit personal information? | Yes (typed text passes to the user's own device) |
+| Does it access, collect or transmit personal information? | Yes (typed text passes to the user's own device; a screen the user chooses to share is shown on this PC) |
 | Privacy policy URL | https://mahendra-shah.github.io/oneCursor/privacy.html |
 | Website | https://mahendra-shah.github.io/oneCursor/ |
 | Support contact | https://github.com/mahendra-shah/oneCursor/issues |

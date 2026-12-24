@@ -113,7 +113,7 @@ Same laptop. Scripted runs against the built-in fake device; no phone was at han
 
 ## Windows host: see its screen (2026-12-24)
 
-Same laptop, optimised build. The "other device" was a browser on the same PC, and a scripted wireless-display sender on the same PC. No second computer or phone was at hand, so Safari, Linux, a real phone, Wi-Fi Direct and the firewall question are still to be checked.
+Same laptop, optimised build. The "other device" was a browser on the same PC, and a scripted wireless-display sender on the same PC, which uses the network kind of Miracast that Windows PCs use, not the Wi-Fi Direct of phones. No second computer or phone was at hand, so Safari, Linux, a real phone, Wi-Fi Direct and the firewall question are still to be checked.
 
 | # | Question | Result | Evidence |
 |---|---|---|---|
@@ -124,4 +124,6 @@ Same laptop, optimised build. The "other device" was a browser on the same PC, a
 | W16 | Wireless display from an ordinary desktop program | ✅ Works with no view once the event handlers are set. **One session per process, ever**, so the receiver is a helper process | Second session in one process never gets a device; with the helper every reopening works |
 | W17 | The sender ends politely, or vanishes | ✅ The window says so at once, or within about 5 s | Scripted sender, stopped or killed |
 | W18 | Two screens at once, turning, full screen, closing or quitting while live | ✅ Nothing left running | Scripted runs |
-| W19 | iPhone and iPad | ❌ Only AirPlay, whose protection has no published specification | Not built |
+| W19 | Controlling a device while its screen is live, from the button, a click on the picture, and full screen | ✅ The picture goes on, and Back returns | Scripted runs with the built-in fake device |
+| W20 | Processor and memory while a screen is live and never still | Browser way at 2376×1274: 1 to 1.5 cores (decoded in software), 125 MB. Wireless at 1280×720: a quarter of a core, 125 MB more in the helper. Steady over 75 s, freed on closing | Per-thread times; private memory |
+| W21 | iPhone and iPad | ❌ Only AirPlay, whose protection has no published specification | Not built |

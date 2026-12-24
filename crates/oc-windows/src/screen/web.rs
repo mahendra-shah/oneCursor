@@ -650,7 +650,7 @@ mod tests {
         for a in addresses() {
             assert!(crate::system::dry() || !a.is_loopback() && !a.is_link_local() && !a.is_unspecified(), "{a}");
         }
-        println!("{} address(es)", addresses().len());
+        println!("dry: {}, addresses: {:?}", crate::system::dry(), addresses());
     }
 
     #[test]

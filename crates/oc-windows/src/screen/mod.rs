@@ -1246,3 +1246,17 @@ fn dev(c: &str) -> String {
         _ => format!("can't do `{c}`"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_firewall_question_is_answered() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        // Whatever the answer: it must come, and quickly enough for a window that waits.
+        let t = std::time::Instant::now();
+        println!("dry: {}, answer: {:?} in {:?}", crate::system::dry(), super::firewall_lets_in(), t.elapsed());
+        assert!(t.elapsed().as_secs() < 20);
+    }
+}

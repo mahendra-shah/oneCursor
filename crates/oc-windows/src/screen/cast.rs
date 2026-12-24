@@ -9,6 +9,7 @@
 
 use super::{Feed, State, video::Frame};
 use std::io::{BufReader, Read, Write};
+use std::os::windows::process::CommandExt;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -199,7 +200,8 @@ fn run(feed: &Feed, stop: &Mutex<Option<ChildStdin>>, gone: &AtomicBool) -> std:
     if gone.load(SeqCst) {
         return Ok(());
     }
-    let mut c = Command::new(std::env::current_exe()?).arg(CAST_ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut c = Command::new(std::env::current_exe()?).arg(CAST_ARG).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     if let Ok(mut s) = stop.lock() {
         *s = c.stdin.take();
         // Closed while it started.
@@ -262,11 +264,19 @@ const NO_WIFI: &str = "This PC can't be a wireless display. It needs Wi-Fi, swit
 fn listen(shared: &Arc<Shared>) -> std::result::Result<MiracastReceiverSession, String> {
     let odd = |e: windows::core::Error| format!("Windows didn't start its wireless display ({}).", e.message());
     let r = MiracastReceiver::new().map_err(|_| NO_WIFI.to_string())?;
-    if let Ok(w) = r.GetStatus().and_then(|s| s.WiFiStatus())
-        && matches!(w, MiracastReceiverWiFiStatus::MiracastNotSupported | MiracastReceiverWiFiStatus::MiracastSupportNotOptimized)
-        && w == MiracastReceiverWiFiStatus::MiracastNotSupported
-    {
-        return Err(NO_WIFI.into());
+    if let Ok(w) = r.GetStatus().and_then(|s| s.WiFiStatus()) {
+        shared.out.log(format!(
+            "this PC's Wi-Fi: {}",
+            match w {
+                MiracastReceiverWiFiStatus::MiracastSupported => "suitable",
+                MiracastReceiverWiFiStatus::MiracastSupportNotOptimized => "suitable, but not the best",
+                MiracastReceiverWiFiStatus::MiracastNotSupported => "can't do it",
+                _ => "Windows doesn't say",
+            }
+        ));
+        if w == MiracastReceiverWiFiStatus::MiracastNotSupported {
+            return Err(NO_WIFI.into());
+        }
     }
     // No window of the kind Store apps have: Windows takes "none" once the events below
     // have handlers.
