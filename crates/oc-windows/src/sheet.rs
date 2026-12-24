@@ -192,7 +192,10 @@ pub fn ctl_w(g: &Gfx, c: &Ctl) -> f32 {
         Ctl::Status { text, .. } => 13.0 + g.text_w(text, sans(12.0, 600)),
         Ctl::Button { title, .. } => g.text_w(title, sans(12.5, 600)) + 24.0,
         Ctl::Keys(keys) => keys.iter().map(|k| key_w(g, k) + 4.0).sum::<f32>() - 4.0,
-        Ctl::Select { items, .. } => (items.iter().map(|i| g.text_w(i, sans(12.0, 400))).fold(0.0, f32::max) + 38.0).min(190.0),
+        Ctl::Select { items, selected, .. } => {
+            let none = if *selected < items.len() { 0.0 } else { g.text_w("Choose…", sans(12.0, 400)) };
+            (items.iter().map(|i| g.text_w(i, sans(12.0, 400))).fold(none, f32::max) + 38.0).min(190.0)
+        }
         Ctl::Seg { items, .. } => items.iter().map(|i| g.text_w(i, sans(12.0, 400)) + 20.0).sum::<f32>() + 4.0,
         Ctl::Swatches { colors, .. } => colors.len() as f32 * 32.0 - 10.0,
         Ctl::Slider { .. } => 116.0 + 8.0 + 36.0,
@@ -298,7 +301,7 @@ pub fn block_h(g: &Gfx, b: &Block, w: f32, first: bool) -> f32 {
         }
         Block::Buttons(ctls) => 14.0 + button_rows(g, ctls, w).len() as f32 * BUTTON_ROW,
         Block::Identity { picks, open, .. } => identity_h(picks.len(), w, *open),
-        Block::Banner { text, sub, ctls, .. } => banner_h(g, text, sub, ctls, w),
+        Block::Banner { text, sub, ctls, .. } => (if first { 0.0 } else { 8.0 }) + banner_h(g, text, sub, ctls, w),
     }
 }
 
@@ -517,6 +520,7 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
             }
         }
         Block::Banner { text, sub, tone, ctls } => {
+            let y = if first { y } else { y + 8.0 };
             let h = banner_h(g, text, sub, ctls, w) - 10.0;
             let r = R::new(x, y, w, h);
             if g_draw {
@@ -757,7 +761,7 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                     Look::Normal => (Some(if pressed { 0x2b2b2b } else { CTL }), Some(CTL_LINE), TEXT),
                     Look::Primary => (Some(if pressed { 0xe09a00 } else { AMBER }), None, 0x131313),
                     Look::Ghost => (pressed.then_some(0x222222), None, MUTED),
-                    Look::Danger => (pressed.then_some(0x222222), None, BAD),
+                    Look::Danger => (pressed.then_some(0x222222), Some(CTL_LINE), BAD),
                 };
                 if let Some(bg) = bg {
                     g.round(r, 5.0, bg, 1.0);
@@ -840,7 +844,8 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                     if i == *selected {
                         g.circle_stroke(sx + 11.0, cy, 14.0, TEXT, 1.0, 2.0);
                     }
-                    g.circle(sx + 11.0, cy, 11.0, *col, 1.0);
+                    crate::paint::as_is(|| g.circle(sx + 11.0, cy, 11.0, *col, 1.0));
+                    g.circle_stroke(sx + 11.0, cy, 11.0, CTL_LINE, 1.0, 1.0);
                 }
                 hits.push(Hit::new(r, *tag, i as f64, in_row(&format!("colour {}", i + 1)), Role::Choice(i == *selected)));
             }

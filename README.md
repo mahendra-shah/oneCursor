@@ -28,7 +28,7 @@ oneCursor makes your Mac look like a standard **Bluetooth LE keyboard, mouse and
 
 When the pointer crosses a screen edge you've assigned to a device, your Mac's keyboard, trackpad and mouse drive that device instead. Push back across the edge to return.
 
-**Status:** the macOS host is verified on hardware with an iPhone. Windows and Linux hosts will use the same platform-independent engine. Results for each device and OS: [docs/compat-matrix.md](docs/compat-matrix.md). Full design: [SPEC.md](SPEC.md).
+**Status:** the macOS host is verified on hardware with an iPhone. The Windows host is new: pointer, clicks, scrolling and typing are checked with an iPhone, other devices are not yet ([Windows](#windows)). A Linux host will use the same platform-independent engine. Results for each device and OS: [docs/compat-matrix.md](docs/compat-matrix.md). Full design: [SPEC.md](SPEC.md).
 
 ## Features
 
@@ -69,7 +69,7 @@ When the pointer crosses a screen edge you've assigned to a device, your Mac's k
 
 | | |
 |---|---|
-| **Host** | macOS 13 or later with Bluetooth LE |
+| **Host** | macOS 13 or later with Bluetooth LE, or [Windows](#windows) |
 | **Devices** | iPhone / iPad (iOS / iPadOS 13+), Android phones and tablets · laptops and PCs: not tested yet, coming in the next version |
 | **Build** | Rust (stable, 2024 edition), Xcode Command Line Tools |
 
@@ -92,6 +92,23 @@ scripts/install-macos.sh
 The script builds a release binary, bundles and signs `oneCursor.app`, installs it to `/Applications` and starts it. It signs with your Apple Development identity if one is in the keychain, otherwise ad hoc (set `OC_SIGN_IDENTITY` to choose one).
 
 > macOS ties privacy permissions to the code signature. Use the same identity for every build, or you'll have to grant the permissions again.
+
+## Windows
+
+Windows 10 (version 2004) or later, 64-bit, with a Bluetooth adapter that supports the *LE peripheral role*. Many recent built-in adapters do; Bluetooth 4 USB sticks usually don't. oneCursor checks this when it starts and says so.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+This builds oneCursor (Rust and the Visual Studio Build Tools are needed), installs it for your user and starts it. Pair from the device: it finds the PC under the PC's own name.
+
+- The shortcuts are `Ctrl+Alt` instead of `Ctrl+Option`. The left Ctrl key three times always brings the pointer back.
+- **Android:** Windows can only offer Bluetooth Low Energy. Some phones insist on classic Bluetooth for keyboards; those pair but never connect.
+- **Android TV** can't pair with a PC, as with a Mac.
+- **Programs run as administrator** keep the keyboard and mouse while they are in front, so crossings stop there.
+- Settings: `%APPDATA%\oneCursor`. Log: `%LOCALAPPDATA%\oneCursor\oneCursor.log`.
+- [Privacy policy](https://mahendra-shah.github.io/oneCursor/privacy.html). For the Microsoft Store package see [packaging/windows/SUBMIT.md](packaging/windows/SUBMIT.md).
 
 ## Getting started
 
@@ -136,7 +153,7 @@ target/release/onecursor --help               # all options
 
 ## Known limitations
 
-- **macOS host only for now.** Windows and Linux backends are next.
+- **No Linux host yet.** macOS and Windows are supported; see [Windows](#windows) for what differs there.
 - **Android uses classic Bluetooth.** Many Android phones pair with a Mac over classic Bluetooth and ignore Bluetooth LE keyboards, so oneCursor also offers a classic keyboard/mouse; it connects to the phone from the Mac. Nothing to install on the phone.
 - **Not notarized; Apple silicon only.** The downloadable build is signed ad hoc, so macOS asks you to allow it once (see *Installation*). Intel Macs can build from source.
 - **Android TV can't pair with a Mac host.** Its pairing screen lists only devices whose Bluetooth class is keyboard/mouse, which macOS can't present. A Linux host will cover it (see the [matrix](docs/compat-matrix.md)).
@@ -151,7 +168,7 @@ target/release/onecursor --help               # all options
 - [x] Shared edges and device-to-device chaining
 - [x] Arrange window (drag devices to where they sit)
 - [ ] Linux host (BlueZ), which also unlocks Android TV
-- [ ] Windows host
+- [x] Windows host
 - [ ] USB bridge dongle (ESP32-S3 / nRF52840) for TVs and locked-down hosts
 - [ ] iPad trackpad gesture passthrough
 

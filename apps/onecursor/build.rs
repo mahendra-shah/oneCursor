@@ -91,19 +91,24 @@ fn node(key: &str, value: &[u8], value_len: u16, text: bool, children: &[Vec<u8>
 }
 
 fn version() -> Vec<u8> {
-    let part = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let (a, b, c) = (part("CARGO_PKG_VERSION_MAJOR"), part("CARGO_PKG_VERSION_MINOR"), part("CARGO_PKG_VERSION_PATCH"));
-    let text = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    // A store package has its own name and numbering (packaging/windows/build-store.ps1).
+    println!("cargo:rerun-if-env-changed=ONECURSOR_APP_VERSION");
+    println!("cargo:rerun-if-env-changed=ONECURSOR_APP_NAME");
+    let text = std::env::var("ONECURSOR_APP_VERSION").or_else(|_| std::env::var("CARGO_PKG_VERSION")).unwrap_or_default();
+    let name = std::env::var("ONECURSOR_APP_NAME").unwrap_or_else(|_| "oneCursor".into());
+    let mut parts = text.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).chain(std::iter::repeat(0));
+    let mut part = || parts.next().unwrap_or(0);
+    let (a, b, c) = (part(), part(), part());
     let (hi, lo) = (a << 16 | b, c << 16);
     let fixed: Vec<u8> = [0xFEEF_04BDu32, 0x0001_0000, hi, lo, hi, lo, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
     let strings: Vec<Vec<u8>> = [
         ("CompanyName", "Mahendra Shah"),
-        ("FileDescription", "oneCursor"),
+        ("FileDescription", &name),
         ("FileVersion", &text),
         ("InternalName", "oneCursor"),
         ("LegalCopyright", "© 2026 Mahendra Shah. MIT License."),
         ("OriginalFilename", "oneCursor.exe"),
-        ("ProductName", "oneCursor"),
+        ("ProductName", &name),
         ("ProductVersion", &text),
     ]
     .iter()

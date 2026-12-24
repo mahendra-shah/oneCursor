@@ -49,6 +49,8 @@ pub enum ToCore {
 
 /// Results of work that would hold up the core thread.
 pub enum Done {
+    /// What Bluetooth adapter there is (read before the welcome, without using it).
+    Adapter(oc_windows::peripheral::AdapterInfo),
     /// This PC's clipboard, to type on a device.
     Clipboard(oc_engine::TargetId, Option<String>),
     /// Starting at sign-in was changed (or not).
@@ -343,7 +345,7 @@ fn drive_app(c: &str) -> String {
                         MenuEntry::Submenu { title, .. } => format!("  {title} ▸"),
                     })
                     .collect();
-                format!("tray icon tooltip: “{}”\n{}", ui.status.1, l.join("\n"))
+                oc_windows::gfx::brand(&format!("tray icon tooltip: “{}”\n{}", ui.status.1, l.join("\n"))).into_owned()
             })
         });
     }

@@ -36,12 +36,26 @@ const LIGHT_GREYS: [(u8, u8); 35] = [
     (0x9a, 0x4e), (0xa4, 0x56), (0xb8, 0x48), (0xd9, 0xff), (0xe6, 0x18), (0xe8, 0x5a), (0xff, 0xff),
 ];
 
+thread_local! {
+    static AS_IS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draw with exactly the colours given (a choice of colours must show them).
+pub fn as_is(f: impl FnOnce()) {
+    AS_IS.with(|r| r.set(true));
+    f();
+    AS_IS.with(|r| r.set(false));
+}
+
 /// Text on an amber button: dark in both themes.
 pub const ON_AMBER: u32 = 0x131313;
 
 /// Colour `c` in the current theme. `ink`: text, lines and outlines (they must stand
 /// out from the surface) rather than filled shapes. `a`: its opacity.
 pub fn themed(c: u32, ink: bool, a: f32) -> u32 {
+    if AS_IS.with(|r| r.get()) {
+        return c;
+    }
     match theme() {
         Theme::Dark => c,
         Theme::Light => light(c, ink, a),
@@ -91,7 +105,8 @@ fn contrast(c: u32, ink: bool) -> u32 {
         AMBER | 0xe09a00 => sys(COLOR_HIGHLIGHT),
         0x2e2614 => sys(COLOR_WINDOW),
         _ if ink => sys(COLOR_WINDOWTEXT),
-        0x11141b => c,
+        // A switch that is off: its outline and knob show it.
+        0x3a3a3f => sys(COLOR_WINDOW),
         _ => {
             // Dark fills are surfaces; light ones (knobs, badges, dots) are marks.
             let top = (c >> 16 & 0xff).max(c >> 8 & 0xff).max(c & 0xff);

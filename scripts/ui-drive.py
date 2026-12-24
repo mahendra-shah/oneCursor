@@ -10,6 +10,7 @@ captures input and is started when needed. State is kept between calls. Commands
   snap <file.png>                  picture of the window (relative names go into <folder>)
   targets                          everything clickable now, with coordinates
   click X Y | move X Y             in the coordinates `targets` and pictures use
+  tap TEXT                         click the first thing that says TEXT
   drag X0 Y0 X1 Y1 [hold]          press, move, release (hold: stay pressed)
   wheel X Y N                      scroll at a spot (N > 0 up, N < 0 down)
   choose N                         pick from an open drop-down

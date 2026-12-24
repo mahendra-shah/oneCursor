@@ -43,6 +43,8 @@ pub struct Tile {
     /// Other devices may sit beside this one.
     pub chainable: bool,
     pub connected: bool,
+    /// The pointer crosses at its side (otherwise only a shortcut goes there).
+    pub crosses: bool,
     /// The pointer is on this device right now.
     pub active: bool,
 }

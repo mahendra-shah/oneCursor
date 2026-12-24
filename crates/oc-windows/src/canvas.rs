@@ -507,7 +507,7 @@ impl Canvas {
         let dragging = self.drag.as_ref().map(|d| d.id);
         let moving = |id: u32| dragging.is_some_and(|g| g == id || descends(&self.tiles, id, g));
 
-        for t in self.tiles.iter().filter(|t| !moving(t.id) && !gliding) {
+        for t in self.tiles.iter().filter(|t| t.crosses && !moving(t.id) && !gliding) {
             if let Some(p) = placed.get(&t.id) {
                 beam(g, &xf, p, t.edge, color(t.id), 0.07);
             }
@@ -524,7 +524,7 @@ impl Canvas {
             let dims = format!("{:.0} × {:.0}{}", d.r.w, d.r.h, if d.main { " · main" } else { "" });
             g.text_aligned(&dims, r.x + 8.0, r.cy() + 2.0, mono(10.5, 400), MUTED, 1.0, r.w - 16.0, Align::Center);
         }
-        for t in self.tiles.iter().filter(|t| !moving(t.id) && !gliding) {
+        for t in self.tiles.iter().filter(|t| t.crosses && !moving(t.id) && !gliding) {
             if let Some(p) = placed.get(&t.id) {
                 portal(g, &xf, p.portal, color(t.id), dragging.is_some());
             }
@@ -540,15 +540,17 @@ impl Canvas {
         let blocks: Vec<R> = placed.iter().filter(|(id, _)| !moving(**id)).map(|(_, p)| xf.rect(p.rect)).chain(self.displays.iter().map(|d| xf.rect(d.r))).collect();
         let cf = sans(10.5, 600);
         for (t, r) in unnamed {
-            let w = g.text_w(&t.name, cf).min(r.w * 3.0);
+            let full = g.text_w(&t.name, cf);
             let y = r.b() + 13.0;
             let overlaps = |c: &R, b: &R| c.x < b.r() && b.x < c.r() && c.y < b.b() && b.y < c.b();
-            let spot = [r.x + (r.w - w) / 2.0, r.r() - w, r.x]
+            // A long name is cut short rather than left out.
+            let spot = [3.0, 1.5, 1.0]
                 .into_iter()
-                .map(|x| R::new(x, y, w, 14.0))
+                .map(|k| full.min(r.w * k))
+                .flat_map(|w| [r.x + (r.w - w) / 2.0, r.r() - w, r.x].map(|x| R::new(x, y, w, 14.0)))
                 .find(|c| !blocks.iter().any(|b| overlaps(c, b)) && c.x >= stage.x && c.r() <= stage.r() && y + 14.0 < stage.b());
             if let Some(c) = spot {
-                g.text(&t.name, c.x, c.y, cf, TEXT2, 1.0, w + 1.0);
+                g.text(&t.name, c.x, c.y, cf, TEXT2, 1.0, c.w + 1.0);
             }
         }
         if let Some(d) = &self.drag {
@@ -567,7 +569,7 @@ impl Canvas {
         }
         if self.tiles.is_empty() {
             let r = xf.rect(desk);
-            g.text_aligned("No devices yet. Choose “Add a device” to start.", stage.x + 20.0, r.b() + 26.0, sans(13.0, 400), MUTED, 1.0, stage.w - 40.0, Align::Center);
+            g.text_aligned("No devices yet. They appear here as they connect.", stage.x + 20.0, r.b() + 26.0, sans(13.0, 400), MUTED, 1.0, stage.w - 40.0, Align::Center);
         }
         g.unclip();
         self.status(g, status);
@@ -608,7 +610,7 @@ impl Canvas {
             x += g.text(&value.to_string(), x, ty, sb, TEXT, 1.0, 400.0) + 4.0;
             x += g.text(label, x, ty, sf, MUTED, 1.0, 400.0) + 14.0;
         }
-        let hint = "Drag to move · drop beside another device to go through it · shake for half an edge";
+        let hint = if nt == 0 { "" } else { "Drag to move · shake it while dragging to share a side" };
         let hw = g.text_w(hint, sf);
         if r.r() - x - 12.0 >= hw {
             g.text(hint, r.r() - hw - 12.0, ty, sf, MUTED, 1.0, hw + 2.0);
@@ -818,6 +820,7 @@ mod tests {
             parent,
             chainable: true,
             connected: true,
+            crosses: true,
             active: false,
         }
     }

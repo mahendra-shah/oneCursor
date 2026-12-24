@@ -146,6 +146,8 @@ pub struct Prefs {
     pub been_back: bool,
     /// The iPhone's last step (AssistiveTouch) is done: stop asking.
     pub touch_done: bool,
+    /// "Closing keeps it running" has been said.
+    pub closed_told: bool,
     /// Devices reached by shortcut or "Control now" only, by Bluetooth id.
     pub no_edge: Vec<String>,
 }
@@ -154,7 +156,7 @@ pub const SIZES_PCT: [u32; 5] = [100, 115, 130, 150, 175];
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: ThemeChoice::Windows, size: 100, games: true, keys: true, welcomed: false, been_back: false, touch_done: false, no_edge: Vec::new() }
+        Prefs { theme: ThemeChoice::Windows, size: 100, games: true, keys: true, welcomed: false, been_back: false, touch_done: false, closed_told: false, no_edge: Vec::new() }
     }
 }
 
@@ -171,6 +173,7 @@ impl Prefs {
                 "welcomed" => p.welcomed = on,
                 "been_back" => p.been_back = on,
                 "iphone_pointer_on" => p.touch_done = on,
+                "told_about_closing" => p.closed_told = on,
                 "no_edge" if !v.is_empty() => p.no_edge.push(v.to_string()),
                 _ => {}
             }
@@ -182,8 +185,8 @@ impl Prefs {
         let yn = |b: bool| if b { "yes" } else { "no" };
         let theme = match self.theme { ThemeChoice::Windows => "windows", ThemeChoice::Light => "light", ThemeChoice::Dark => "dark" };
         let mut s = format!(
-            "theme = {theme}\nsize = {}\ngames_keep_pointer = {}\nshortcuts = {}\nwelcomed = {}\nbeen_back = {}\niphone_pointer_on = {}\n",
-            self.size, yn(self.games), yn(self.keys), yn(self.welcomed), yn(self.been_back), yn(self.touch_done)
+            "theme = {theme}\nsize = {}\ngames_keep_pointer = {}\nshortcuts = {}\nwelcomed = {}\nbeen_back = {}\niphone_pointer_on = {}\ntold_about_closing = {}\n",
+            self.size, yn(self.games), yn(self.keys), yn(self.welcomed), yn(self.been_back), yn(self.touch_done), yn(self.closed_told)
         );
         for p in &self.no_edge {
             s.push_str(&format!("no_edge = {p}\n"));
@@ -254,7 +257,7 @@ mod tests {
 
     #[test]
     fn windows_settings_round_trip() {
-        let p = Prefs { theme: ThemeChoice::Light, size: 150, games: false, keys: false, welcomed: true, been_back: true, touch_done: true, no_edge: vec!["BluetoothLE#a-b".into()] };
+        let p = Prefs { theme: ThemeChoice::Light, size: 150, games: false, keys: false, welcomed: true, been_back: true, touch_done: true, closed_told: true, no_edge: vec!["BluetoothLE#a-b".into()] };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("nonsense\nsize = 9000"), Prefs::default());
     }

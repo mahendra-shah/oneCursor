@@ -437,6 +437,10 @@ pub fn swipes_off() -> bool {
 /// (`name=value` lines, `-` for "wasn't set"). Released versions never change them.
 pub fn restore_touchpad_gestures() -> bool {
     let mut any = false;
+    // A Store package writes to a registry of its own: nothing to put back from there.
+    if packaged() {
+        return false;
+    }
     for marker in ["touchpad-gestures-saved", "touchpad-swipes-original"].map(|m| data_dir().join(m)) {
         let Ok(saved) = std::fs::read_to_string(&marker) else { continue };
         let Some(k) = touchpad_key(KEY_SET_VALUE) else { continue };

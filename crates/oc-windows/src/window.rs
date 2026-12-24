@@ -93,6 +93,10 @@ struct Win {
     press: Option<Key>,
     /// The target the keyboard is on, and whether to show it (only while the keyboard is used).
     focus: Option<Key>,
+    /// Where the keyboard was before the dialog.
+    before: Option<Key>,
+    /// Another device was opened by keyboard: the next Tab goes into its panel.
+    land: bool,
     ring: bool,
     slider: Option<(u32, R, usize, usize)>,
     canvas_down: bool,
@@ -184,6 +188,10 @@ pub fn update(m: Model) {
         }
         if changed || other_device {
             w.scroll_insp = 0.0;
+        }
+        if other_device && w.ring {
+            w.focus = None;
+            w.land = true;
         }
         changed
     });
@@ -345,7 +353,7 @@ pub fn prompt(title: &str, message: &str, default: &str, ok: &str, tag: u32) {
     crate::uia::name_edit(edit, title);
     with(|w| {
         w.dialog = Some(Dialog { title: title.into(), message: message.into(), ok: ok.into(), tag, danger: false, edit: Some(edit) });
-        w.focus = None;
+        w.before = w.focus.take();
     });
     focus_edit(edit);
     invalidate();
@@ -358,6 +366,7 @@ pub fn confirm(title: &str, message: &str, ok: &str, danger: bool, tag: u32) {
     close_dialog();
     with(|w| {
         w.dialog = Some(Dialog { title: title.into(), message: message.into(), ok: ok.into(), tag, danger, edit: None });
+        w.before = w.focus;
         // Enter must not remove anything by accident: start on Cancel.
         w.focus = Some((if danger { 0 } else { 1 }, 0));
     });
@@ -386,7 +395,7 @@ fn close_dialog() {
 
 fn finish_dialog(ok: bool) {
     let Some(d) = with(|w| {
-        w.focus = None;
+        w.focus = w.before.take();
         w.dialog.take()
     })
     .flatten() else {
@@ -473,7 +482,11 @@ pub(crate) fn focus_hit(i: usize) {
 fn tab(back: bool) {
     let next = with(|w| {
         let n = w.hits.len();
-        let at = index_of(w, w.focus).filter(|i| reachable(w, *i));
+        let mut at = index_of(w, w.focus).filter(|i| reachable(w, *i));
+        if std::mem::take(&mut w.land) && at.is_none() && !back {
+            // As if the last target before the panel had it.
+            at = w.hits.iter().position(|h| h.0 == Area::Inspector).and_then(|i| i.checked_sub(1));
+        }
         // One stop per group of choices: the chosen one.
         let stop = |i: usize| {
             reachable(w, i)
@@ -584,12 +597,16 @@ pub fn pre_translate(m: &MSG) -> bool {
                 let dragged = with(|w| {
                     w.canvas_down = false;
                     let d = w.canvas.cancel();
-                    w.ring = false;
-                    d
+                    (d, w.page == Page::Arrange && w.canvas.selected.is_some())
                 });
-                if dragged == Some(true) {
-                    unsafe {
+                match dragged {
+                    Some((true, _)) => unsafe {
                         let _ = ReleaseCapture();
+                    },
+                    // Back to the list of devices.
+                    Some((_, true)) => emit(Event::Select(None)),
+                    _ => {
+                        with(|w| w.ring = false);
                     }
                 }
                 invalidate();
@@ -834,6 +851,8 @@ fn create() {
                 hits: Vec::new(),
                 press: None,
                 focus: None,
+                before: None,
+                land: false,
                 ring: false,
                 slider: None,
                 canvas_down: false,
@@ -1019,7 +1038,7 @@ fn paint() {
         logo(g, R::new(if l.compact { 17.0 } else { 11.0 }, 18.0, 42.0, 42.0));
         if !l.compact {
             g.text("oneCursor", 62.0, 22.0, sans(13.0, 600), TEXT, 1.0, 140.0);
-            g.text(&format!("Version {}", env!("CARGO_PKG_VERSION")), 62.0, 40.0, sans(11.0, 400), MUTED, 1.0, 140.0);
+            g.text(&format!("Version {}", crate::gfx::APP_VERSION), 62.0, 40.0, sans(11.0, 400), MUTED, 1.0, 140.0);
         }
         let side = R::new(0.0, 0.0, l.side, l.h);
         for (i, p) in Page::ALL.iter().enumerate() {

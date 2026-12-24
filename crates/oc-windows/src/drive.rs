@@ -104,7 +104,7 @@ fn run(c: &str, app: &dyn Fn(&str) -> String) -> String {
     }
     // Anything else closes an open drop-down, as clicking elsewhere would.
     OFFER.with(|o| o.borrow_mut().take());
-    if !matches!(cmd, "click" | "move" | "drag" | "wheel" | "pixels" | "key" | "text" | "snap" | "size" | "targets" | "close" | "clear" | "wait") {
+    if !matches!(cmd, "click" | "tap" | "move" | "drag" | "wheel" | "pixels" | "key" | "text" | "snap" | "size" | "targets" | "close" | "clear" | "wait") {
         return app(c);
     }
     if cmd == "wait" {
@@ -117,6 +117,16 @@ fn run(c: &str, app: &dyn Fn(&str) -> String) -> String {
             mouse(h, WM_MOUSEMOVE, 0, at(*x, *y, s));
             mouse(h, WM_LBUTTONDOWN, 1, at(*x, *y, s));
             mouse(h, WM_LBUTTONUP, 0, at(*x, *y, s));
+            String::new()
+        }
+        // Click the first thing that says this.
+        ("tap", _) => {
+            let Some(r) = window::drive_hits().into_iter().find(|(_, w)| w.contains(rest.trim())).map(|(r, _)| r) else {
+                return format!("nothing here says “{}”", rest.trim());
+            };
+            mouse(h, WM_MOUSEMOVE, 0, at(r.cx(), r.cy(), s));
+            mouse(h, WM_LBUTTONDOWN, 1, at(r.cx(), r.cy(), s));
+            mouse(h, WM_LBUTTONUP, 0, at(r.cx(), r.cy(), s));
             String::new()
         }
         ("move", [x, y, ..]) => {

@@ -244,6 +244,8 @@ pub struct App {
     /// Devices' last disconnection, and last "didn't arrive" repair (ms).
     gone_at: BTreeMap<TargetId, f64>,
     repaired_at: BTreeMap<TargetId, f64>,
+    /// "Check again" was pressed at (ms): say how it went.
+    checking: Option<f64>,
     /// Devices can't find this PC since (ms).
     quiet_since: Option<f64>,
     /// When a notice about an administrator window was last shown.
@@ -469,7 +471,7 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
     engine.set_displays(monitors.iter().map(|m| m.rect).collect());
     log!(
         "oneCursor {} for Windows{} — {} device(s); {} monitor(s): {}",
-        env!("CARGO_PKG_VERSION"),
+        oc_windows::gfx::APP_VERSION,
         if system::packaged() { " (Store)" } else { "" },
         settings.devices.len(),
         monitors.len(),
@@ -507,6 +509,7 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         animate: true,
         gone_at: BTreeMap::new(),
         repaired_at: BTreeMap::new(),
+        checking: None,
         quiet_since: None,
         admin_told: -1e9,
         last_device_change: 0.0,
@@ -575,6 +578,9 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         }
         if a.prefs.welcomed {
             a.go_live();
+        } else if !system::dry() {
+            // Say so at once if this PC can't do it.
+            a.help(|| Done::Adapter(oc_windows::peripheral::adapter_info()));
         }
         // Asking Windows about sign-in may take a moment.
         a.help(|| {
@@ -586,8 +592,6 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
 
     if system::dry() {
         log!("test copy: no input hooks, no Bluetooth");
-    } else if !oc_windows::touchpad::register(hwnd) {
-        log!("touchpad raw input unavailable: touchpad gestures won't reach devices");
     }
 
     // ------------------------------------------------------------- loop
@@ -646,7 +650,8 @@ impl App {
     }
 
     fn save(&mut self) {
-        self.settings.remember_layout();
+        // Not `remember_layout`: a layout changes only when the user says so (testers lost
+        // "Home" by arranging "Office").
         self.saver.save(&self.settings);
     }
 
@@ -680,6 +685,13 @@ impl App {
 
     fn on_done(&mut self, d: Done) {
         match d {
+            Done::Adapter(a) => {
+                if !self.live {
+                    self.view.adapter = a;
+                    self.view.adapter_known = true;
+                }
+                self.update_ui();
+            }
             Done::Clipboard(t, text) => self.type_text(t, text),
             Done::Login { wanted, ok } => {
                 if !ok {
@@ -836,7 +848,12 @@ impl App {
                     // other device's input fall through to this PC.
                     with_app(|a| a.on_raw(raw)).unwrap_or_else(|| capture::REMOTE.load(std::sync::atomic::Ordering::Relaxed))
                 }) {
-                    Ok(()) => log!("input capture on"),
+                    Ok(()) => {
+                        log!("input capture on");
+                        if !oc_windows::touchpad::register(HWND(self.wake as *mut _)) {
+                            log!("touchpad raw input unavailable: touchpad gestures won't reach devices");
+                        }
+                    }
                     Err(e) => {
                         log!("input hooks could not be installed: {e}");
                         self.ui.send(ToUi::Notify { title: "oneCursor can't see the keyboard and mouse".into(), message: "Another program may be blocking it. Quit oneCursor and start it again.".into() });
@@ -878,6 +895,7 @@ impl App {
                 }
                 self.bt_on = on;
                 if !on {
+                    self.run_engine(|e, now, out| e.suspend(now, out));
                     for s in self.scheds.values_mut() {
                         s.clear();
                     }
@@ -890,6 +908,9 @@ impl App {
                     if a.present { masked(&a.address) } else { "not found".into() },
                     if a.peripheral_role { "yes" } else { "NO" }
                 );
+                if !a.present {
+                    self.run_engine(|e, now, out| e.suspend(now, out));
+                }
                 self.view.adapter = a;
                 self.view.adapter_known = true;
                 self.update_ui();
@@ -945,10 +966,7 @@ impl App {
                 }
                 self.sync_targets();
             }
-            PeripheralEvent::Write { peer, characteristic: "keyboard_output", value } => {
-                let leds = value.first().copied().unwrap_or(0);
-                log!("host {} wrote keyboard LEDs = {leds:#04x} (caps lock {})", masked(&peer), if leds & 2 != 0 { "ON" } else { "off" });
-            }
+            PeripheralEvent::Write { peer, characteristic: "keyboard_output", .. } => log!("host {} set the keyboard lights", masked(&peer)),
             PeripheralEvent::Write { peer, characteristic, value } => log!("host {} wrote {characteristic} = {value:02x?}", masked(&peer)),
             PeripheralEvent::Log(s) => log!("{s}"),
         }
@@ -1110,7 +1128,7 @@ impl App {
             Raw::Consumer { usage, down } => Input::Consumer { usage, down },
             Raw::Other { down, vk, scan, extended } => {
                 if down && self.unmapped_logged.insert(vk) {
-                    log!("key without a HID usage: vk {vk:#04x}, scan {scan:#04x}{} (not sent to devices)", if extended { " extended" } else { "" });
+                    log!("a key that devices don't know was pressed (not sent): scan code {scan:#04x}{}", if extended { " extended" } else { "" });
                 }
                 return self.engine.is_remote();
             }
@@ -1448,7 +1466,21 @@ impl App {
         if self.engine.active_target() == Some(id) {
             self.run_engine(|e, now, out| e.suspend(now, out));
         }
+        let place = |s: &Settings| s.devices.iter().map(|d| (d.id, d.parent, d.edge)).collect::<Vec<_>>();
+        let before = place(&self.settings);
         f(&mut self.settings);
+        view::untangle(&mut self.settings, id, &before);
+        // Another device had to make room: say so, or it seems to have vanished.
+        let after = place(&self.settings);
+        let moved: Vec<String> = after
+            .iter()
+            .filter(|a| a.0 != id && before.iter().any(|b| b.0 == a.0 && b != *a))
+            .filter_map(|a| self.settings.by_id(a.0))
+            .map(|d| format!("{} made room: now {}", d.name, self.settings.placement_label(d).to_lowercase()))
+            .collect();
+        if before.len() == after.len() && !moved.is_empty() {
+            self.ui.send(ToUi::Toast(moved.join(" · ")));
+        }
         self.save();
         self.sync_targets();
     }
@@ -1574,7 +1606,7 @@ impl App {
             }
             A_LAYOUT_MENU => {
                 // Same as choosing it at the top of Arrange.
-                self.choose_layout(val);
+                self.choose_layout(val, false);
                 self.update_ui();
             }
             _ => {}
@@ -1883,7 +1915,9 @@ impl App {
         v.push(MenuEntry::item("Settings…", tag(A_SETTINGS, 0, 0)));
         v.push(MenuEntry::item("Help…", tag(A_HELP, 0, 0)));
         v.push(MenuEntry::Separator);
-        v.push(MenuEntry::check("Pause oneCursor", tag(A_PAUSE, 0, 0), self.settings.paused));
+        if self.prefs.welcomed {
+            v.push(MenuEntry::check("Pause oneCursor", tag(A_PAUSE, 0, 0), self.settings.paused));
+        }
         v.push(MenuEntry::item("Quit oneCursor", tag(A_QUIT, 0, 0)));
         v
     }
@@ -1962,7 +1996,7 @@ impl App {
         if !self.engine.is_remote() && !secure {
             let stale = capture::stale_keys();
             if !stale.is_empty() {
-                log!("releasing {} key(s) whose release never arrived: {stale:02x?}", stale.len());
+                log!("releasing {} key(s) whose release never arrived", stale.len());
                 self.release_keys(&stale);
             }
         }
@@ -2095,6 +2129,11 @@ impl App {
             self.quiet_since.get_or_insert(now);
         } else {
             self.quiet_since = None;
+        }
+        if self.checking.is_some_and(|t| now - t > 2500.0) {
+            self.checking = None;
+            let h = self.health();
+            self.ui.send(ToUi::Toast(if h.good { format!("Bluetooth: {}", h.word) } else { h.title }));
         }
         if now - self.last_adv > 5000.0 {
             self.last_adv = now;

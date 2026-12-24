@@ -73,6 +73,12 @@ pub const APP_NAME: &str = match option_env!("ONECURSOR_APP_NAME") {
     None => "oneCursor",
 };
 
+/// The version as people see it (a store package has its own numbering).
+pub const APP_VERSION: &str = match option_env!("ONECURSOR_APP_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub fn brand(s: &str) -> std::borrow::Cow<'_, str> {
     if APP_NAME == "oneCursor" || !s.contains("oneCursor") { s.into() } else { s.replace("oneCursor", APP_NAME).into() }
 }

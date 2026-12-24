@@ -1,0 +1,75 @@
+paused = false
+show_window = true
+show_offline = true
+
+[feedback]
+glow = true
+animation = "portal_glow"
+accent = "cyan"
+device_colour = true
+intensity = 1.0
+sound = true
+haptic = false
+
+[[devices]]
+id = 1
+peer = "sample-laptop"
+name = "Work laptop"
+kind = "computer"
+edge = "left"
+speed = 1.0
+invert_scroll = false
+tv_control = "pointer"
+landscape = false
+span = [0.0, 1.0]
+symbol = "💼"
+
+[[devices]]
+id = 2
+peer = "sample-ipad"
+name = "iPad"
+kind = "ipad"
+edge = "right"
+speed = 1.0
+invert_scroll = false
+tv_control = "pointer"
+landscape = true
+span = [0.0, 0.5]
+symbol = "🎨"
+
+[[devices]]
+id = 3
+peer = "sample-iphone"
+name = "iPhone"
+kind = "iphone"
+edge = "right"
+speed = 1.0
+invert_scroll = false
+tv_control = "pointer"
+landscape = false
+span = [0.5, 1.0]
+
+[[devices]]
+id = 4
+peer = "sample-tab"
+name = "Tablet"
+kind = "android_tablet"
+edge = "right"
+speed = 1.0
+invert_scroll = false
+tv_control = "pointer"
+landscape = true
+span = [0.0, 1.0]
+parent = 2
+
+[[devices]]
+id = 5
+peer = "sample-android"
+name = "Phone"
+kind = "android"
+edge = "bottom"
+speed = 1.0
+invert_scroll = false
+tv_control = "pointer"
+landscape = false
+span = [0.0, 0.5]
