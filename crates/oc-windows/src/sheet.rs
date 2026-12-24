@@ -24,7 +24,10 @@ pub enum Block {
     /// its colour, its name, and the symbols to choose from, all in one place.
     /// `pick_tag` reports 0 for initials, `i + 1` for `picks[i]`; `more_tag` asks for
     /// the emoji picker, which types into the small field at the end (`symbol_tag`).
-    Identity { name: String, symbol: Option<String>, color: u32, picks: Vec<String>, name_tag: u32, symbol_tag: u32, pick_tag: u32, more_tag: u32 },
+    /// `open`: show the symbols; otherwise a button (`open_tag`) offers them.
+    Identity { name: String, symbol: Option<String>, color: u32, picks: Vec<String>, open: bool, name_tag: u32, symbol_tag: u32, pick_tag: u32, more_tag: u32, open_tag: u32 },
+    /// Something the user should know or do now, with buttons for it.
+    Banner { text: String, sub: String, tone: Tone, ctls: Vec<Ctl> },
 }
 
 #[derive(Clone)]
@@ -71,7 +74,7 @@ impl Tone {
         match self {
             Tone::Good => crate::paint::OK,
             Tone::Live => crate::paint::AMBER,
-            Tone::Quiet => 0x8c8c8c,
+            Tone::Quiet => crate::paint::MUTED,
             Tone::Attention => 0xff6a4d,
         }
     }
@@ -112,7 +115,7 @@ use crate::gfx::{Gfx, R, mono, sans};
 use crate::paint::*;
 
 const GAP: f32 = 12.0;
-const LABEL: u32 = 0x8c8c8c;
+const LABEL: u32 = MUTED;
 const ROW_CTL_H: f32 = 34.0;
 const CHEVRON: f32 = 16.0;
 const ID_BADGE: f32 = 60.0;
@@ -127,7 +130,7 @@ pub enum HitKind {
     /// Where a text box goes (a real edit control is placed over it).
     Input { text: String, placeholder: String },
     Select { items: Vec<String>, selected: usize },
-    Slider { track: R, steps: usize },
+    Slider { track: R, steps: usize, value: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +138,39 @@ pub struct Hit {
     pub r: R,
     pub tag: u32,
     pub kind: HitKind,
+    /// What it is called and what it is, for screen readers.
+    pub name: String,
+    pub role: Role,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Button,
+    /// On or off.
+    Toggle(bool),
+    /// One of several, chosen or not.
+    Choice(bool),
+    Text,
+    List,
+    Slider,
+}
+
+impl Hit {
+    pub fn new(r: R, tag: u32, value: f64, name: impl Into<String>, role: Role) -> Hit {
+        Hit { r, tag, kind: HitKind::Value(value), name: name.into(), role }
+    }
+}
+
+thread_local! {
+    /// The row a control is in, so that its name says what it is for.
+    static ROW: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn in_row(what: &str) -> String {
+    ROW.with(|r| {
+        let r = r.borrow();
+        if r.is_empty() { what.to_string() } else if what.is_empty() { r.clone() } else { format!("{r}: {what}") }
+    })
 }
 
 pub fn initials(name: &str) -> String {
@@ -214,7 +250,10 @@ fn identity_grid(n: usize, w: f32) -> (usize, usize) {
     (cols, (n + 3).div_ceil(cols))
 }
 
-fn identity_h(n: usize, w: f32) -> f32 {
+fn identity_h(n: usize, w: f32, open: bool) -> f32 {
+    if !open {
+        return 12.0 + ID_BADGE + 12.0;
+    }
     let (_, rows) = identity_grid(n, w);
     12.0 + ID_BADGE + 14.0 + rows as f32 * ID_STEP + 10.0
 }
@@ -257,9 +296,39 @@ pub fn block_h(g: &Gfx, b: &Block, w: f32, first: bool) -> f32 {
             let cols = card_cols(w, items.len());
             (if first { 0.0 } else { GAP }) + items.len().div_ceil(cols) as f32 * (172.0 + GAP) - GAP
         }
-        Block::Buttons(_) => 14.0 + 28.0 + 6.0,
-        Block::Identity { picks, .. } => identity_h(picks.len(), w),
+        Block::Buttons(ctls) => 14.0 + button_rows(g, ctls, w).len() as f32 * BUTTON_ROW,
+        Block::Identity { picks, open, .. } => identity_h(picks.len(), w, *open),
+        Block::Banner { text, sub, ctls, .. } => banner_h(g, text, sub, ctls, w),
     }
+}
+
+const BUTTON_ROW: f32 = 34.0;
+
+/// Which buttons go on which line: as many as fit `w`.
+fn button_rows(g: &Gfx, ctls: &[Ctl], w: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0.0;
+    for (i, c) in ctls.iter().enumerate() {
+        let cw = ctl_w(g, c);
+        match rows.last_mut() {
+            Some(r) if used + 8.0 + cw <= w + 0.5 => {
+                r.push(i);
+                used += 8.0 + cw;
+            }
+            _ => {
+                rows.push(vec![i]);
+                used = cw;
+            }
+        }
+    }
+    rows
+}
+
+fn banner_h(g: &Gfx, text: &str, sub: &str, ctls: &[Ctl], w: f32) -> f32 {
+    let iw = w - 28.0;
+    let lines = |s: &str, f| if s.is_empty() { 0 } else { g.wrap(s, f, iw).len() };
+    let buttons = button_rows(g, ctls, iw).len() as f32 * BUTTON_ROW;
+    12.0 + lines(text, sans(13.0, 600)) as f32 * 18.0 + lines(sub, sans(12.0, 400)) as f32 * 17.0 + if buttons > 0.0 { 6.0 + buttons } else { 6.0 } + 6.0 + 10.0
 }
 
 /// Total height of `blocks` laid out `w` wide.
@@ -353,6 +422,8 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
                         g.text(l, lx, ty + 18.0 + j as f32 * 15.0, sans(11.0, 400), LABEL, 1.0, r.lw + 4.0);
                     }
                 }
+                ROW.with(|c| *c.borrow_mut() = f.label.clone());
+                let first_hit = hits.len();
                 let cy = if r.stacked { fy + r.h - 6.0 - ROW_CTL_H / 2.0 } else { fy + r.h / 2.0 };
                 if r.stacked {
                     let mut cx = lx;
@@ -368,6 +439,11 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
                         rx -= 10.0;
                     }
                 }
+                // A row with one switch: the whole row works it.
+                if let ([Ctl::Switch { locked: false, .. }], [hit]) = (f.trailing.as_slice(), &mut hits[first_hit..]) {
+                    hit.r = R::new(x + 1.0, fy + 1.0, w - 2.0, r.h - 2.0);
+                }
+                ROW.with(|c| c.borrow_mut().clear());
                 if let Some(tag) = f.link {
                     let rr = R::new(x + 1.0, fy + if i > 0 { 1.0 } else { 0.0 }, w - 2.0, r.h - 1.0);
                     if g_draw {
@@ -378,7 +454,12 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
                         g.line(vx - 2.0, vy - 4.0, vx + 2.0, vy, MUTED, 1.0, 1.5);
                         g.line(vx + 2.0, vy, vx - 2.0, vy + 4.0, MUTED, 1.0, 1.5);
                     }
-                    hits.push(Hit { r: rr, tag, kind: HitKind::Value(0.0) });
+                    let state: Vec<&str> = f.trailing.iter().filter_map(|c| if let Ctl::Status { text, .. } = c { Some(text.as_str()) } else { None }).collect();
+                    let mut name = f.label.clone();
+                    for s in state.into_iter().chain(f.sub.as_deref()) {
+                        name = format!("{name}, {s}");
+                    }
+                    hits.push(Hit::new(rr, tag, 0.0, name, Role::Button));
                 }
                 fy += r.h;
             }
@@ -432,13 +513,43 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
                         g.round_stroke(R::new(cx - 3.0, cy - 3.0, cw + 6.0, 178.0), 8.0, AMBER, 1.0, 2.0);
                     }
                 }
-                hits.push(Hit { r, tag: *tag, kind: HitKind::Value(i as f64) });
+                hits.push(Hit::new(r, *tag, i as f64, format!("{name}. {sub}"), Role::Choice(i == *selected)));
             }
         }
-        Block::Identity { name, symbol, color, picks, name_tag, symbol_tag, pick_tag, more_tag } => {
+        Block::Banner { text, sub, tone, ctls } => {
+            let h = banner_h(g, text, sub, ctls, w) - 10.0;
+            let r = R::new(x, y, w, h);
+            if g_draw {
+                panel(g, r);
+                g.round_stroke(r, 6.0, tone.color(), 0.9, 1.0);
+                g.round(R::new(x, y + 8.0, 3.0, h - 16.0), 1.5, tone.color(), 1.0);
+            }
+            let mut ty = y + 10.0;
+            for (s, f, step, c) in [(text, sans(13.0, 600), 18.0, TEXT), (sub, sans(12.0, 400), 17.0, TEXT2)] {
+                if s.is_empty() {
+                    continue;
+                }
+                for l in g.wrap(s, f, w - 28.0) {
+                    if g_draw {
+                        g.text(&l, x + 14.0, ty, f, c, 1.0, w - 24.0);
+                    }
+                    ty += step;
+                }
+            }
+            ty += 6.0;
+            for row in button_rows(g, ctls, w - 28.0) {
+                let mut bx = x + 14.0;
+                for i in row {
+                    paint_ctl(g, &ctls[i], bx, ty + 14.0, hits, press, g_draw);
+                    bx += ctl_w(g, &ctls[i]) + 8.0;
+                }
+                ty += BUTTON_ROW;
+            }
+        }
+        Block::Identity { name, symbol, color, picks, open, name_tag, symbol_tag, pick_tag, more_tag, open_tag } => {
             let c = *color;
             if g_draw {
-                panel(g, R::new(x, y, w, identity_h(picks.len(), w)));
+                panel(g, R::new(x, y, w, identity_h(picks.len(), w, *open)));
             }
             let y = y + 12.0;
             let b = R::new(x + 14.0, y, ID_BADGE, ID_BADGE);
@@ -451,18 +562,30 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
                 };
                 g.text_aligned(&mark, b.x, b.y + (ID_BADGE - f.size * 1.36) / 2.0, f, col, 1.0, ID_BADGE, crate::gfx::Align::Center);
             }
-            hits.push(Hit { r: b, tag: *more_tag, kind: HitKind::Value(0.0) });
+            let change = if *open { "Hide the symbols" } else { "Change symbol" };
+            hits.push(Hit::new(b, *open_tag, 0.0, change, Role::Button));
             let rx = x + 14.0 + ID_BADGE + 14.0;
             let rw = (x + w - 14.0 - rx).max(60.0);
             if g_draw {
-                g.text("Name", rx, y + 4.0, sans(11.0, 400), LABEL, 1.0, rw);
+                g.text("Name", rx, y - 2.0, sans(11.0, 400), LABEL, 1.0, rw);
             }
-            let nr = R::new(rx, y + 24.0, rw, 28.0);
+            let nr = R::new(rx, y + 14.0, rw, 26.0);
             if g_draw {
                 g.round(nr, 6.0, CTL, 1.0);
                 g.round_stroke(nr, 6.0, CTL_LINE, 1.0, 1.0);
             }
-            hits.push(Hit { r: nr, tag: *name_tag, kind: HitKind::Input { text: name.clone(), placeholder: "Device name".into() } });
+            hits.push(Hit { r: nr, tag: *name_tag, kind: HitKind::Input { text: name.clone(), placeholder: "Device name".into() }, name: "Name".into(), role: Role::Text });
+            let cr = R::new(rx, y + 44.0, g.text_w(change, sans(12.0, 600)) + 12.0, 20.0);
+            if g_draw {
+                g.text(change, cr.x + 2.0, cr.y + 1.0, sans(12.0, 600), TEXT2, 1.0, rw);
+                g.line(cr.x + 2.0, cr.b() - 2.0, cr.r() - 10.0, cr.b() - 2.0, MUTED, 1.0, 1.0);
+            }
+            hits.push(Hit::new(cr, *open_tag, 0.0, change, Role::Button));
+            // The emoji panel types into a box kept out of sight.
+            hits.push(Hit { r: R::new(-2000.0, -2000.0, 60.0, 24.0), tag: *symbol_tag, kind: HitKind::Input { text: symbol.clone().unwrap_or_default(), placeholder: String::new() }, name: "Symbol".into(), role: Role::Text });
+            if !*open {
+                return;
+            }
             let (cols, _) = identity_grid(picks.len(), w);
             let gx = x + 14.0;
             let gy = y + ID_BADGE + 14.0;
@@ -479,14 +602,14 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
             if g_draw {
                 g.text_aligned("Aa", r0.x, r0.y + 5.0, sans(11.0, 600), TEXT, 1.0, ID_CHIP, crate::gfx::Align::Center);
             }
-            hits.push(Hit { r: r0, tag: *pick_tag, kind: HitKind::Value(0.0) });
+            hits.push(Hit::new(r0, *pick_tag, 0.0, "Initials", Role::Choice(current.is_empty())));
             for (i, e) in picks.iter().enumerate() {
                 let r = cell(i + 1, 1);
                 chip(r, current == e.as_str());
                 if g_draw {
                     g.text_aligned(e, r.x, r.y + 2.0, sans(14.0, 400), TEXT, 1.0, ID_CHIP, crate::gfx::Align::Center);
                 }
-                hits.push(Hit { r, tag: *pick_tag, kind: HitKind::Value((i + 1) as f64) });
+                hits.push(Hit::new(r, *pick_tag, (i + 1) as f64, e.as_str(), Role::Choice(current == e.as_str())));
             }
             let k = picks.len() + 1;
             let k = if k % cols == cols - 1 { k + 1 } else { k };
@@ -497,23 +620,24 @@ fn paint_block(g: &Gfx, b: &Block, x: f32, y: f32, w: f32, first: bool, hits: &m
                 let label = if custom { format!("{current} More") } else { "More…".to_string() };
                 g.text_aligned(&label, rm.x, rm.y + 5.0, sans(11.5, 600), if custom { TEXT } else { MUTED }, 1.0, rm.w, crate::gfx::Align::Center);
             }
-            hits.push(Hit { r: rm, tag: *more_tag, kind: HitKind::Value(0.0) });
-            // The emoji panel types into a box kept out of sight.
-            hits.push(Hit { r: R::new(-2000.0, -2000.0, 60.0, 24.0), tag: *symbol_tag, kind: HitKind::Input { text: current.to_string(), placeholder: String::new() } });
+            hits.push(Hit::new(rm, *more_tag, 0.0, "More symbols", Role::Button));
         }
         Block::Buttons(ctls) => {
-            let mut bx = x;
-            for c in ctls {
-                if let Ctl::Emoji { items, selected, tag } = c
-                    && ctl_w(g, c) > w
-                {
-                    let step = (w + 4.0) / items.len().max(1) as f32;
-                    emoji_row(g, items, *selected, *tag, bx, y + 28.0, step, hits, g_draw);
-                    bx += w + 8.0;
-                    continue;
+            for (n, row) in button_rows(g, ctls, w).into_iter().enumerate() {
+                let cy = y + 28.0 + n as f32 * BUTTON_ROW;
+                let mut bx = x;
+                for i in row {
+                    let c = &ctls[i];
+                    if let Ctl::Emoji { items, selected, tag } = c
+                        && ctl_w(g, c) > w
+                    {
+                        let step = (w + 4.0) / items.len().max(1) as f32;
+                        emoji_row(g, items, *selected, *tag, bx, cy, step, hits, g_draw);
+                        continue;
+                    }
+                    paint_ctl(g, c, bx, cy, hits, press, g_draw);
+                    bx += ctl_w(g, c) + 8.0;
                 }
-                paint_ctl(g, c, bx, y + 28.0, hits, press, g_draw);
-                bx += ctl_w(g, c) + 8.0;
             }
         }
     }
@@ -589,7 +713,7 @@ fn emoji_row(g: &Gfx, items: &[String], selected: usize, tag: u32, x: f32, cy: f
             g.round_stroke(r, 6.0, if on { AMBER } else { CTL_LINE }, 1.0, if on { 1.5 } else { 1.0 });
             g.text_aligned(e, r.x, r.y + cell * 0.08, sans(cell * 0.56, 400), TEXT, 1.0, cell, crate::gfx::Align::Center);
         }
-        hits.push(Hit { r, tag, kind: HitKind::Value(i as f64) });
+        hits.push(Hit::new(r, tag, i as f64, e.as_str(), Role::Choice(i == selected)));
     }
 }
 
@@ -604,13 +728,13 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                 let a = if *locked { 0.5 } else { 1.0 };
                 g.round(r, 11.0, if *on { AMBER } else { 0x3a3a3f }, a);
                 if !*on {
-                    g.round_stroke(r, 11.0, 0x55555c, a, 1.0);
+                    g.round_stroke(r, 11.0, CTL_LINE, a, 1.0);
                 }
                 let kx = if *on { x + 18.0 } else { x + 2.0 };
                 g.circle(kx + 9.0, cy, 9.0, if *on { 0xffffff } else { 0xd9d9d9 }, a);
             }
             if !locked {
-                hits.push(Hit { r, tag: *tag, kind: HitKind::Value(if *on { 0.0 } else { 1.0 }) });
+                hits.push(Hit::new(r, *tag, if *on { 0.0 } else { 1.0 }, in_row(""), Role::Toggle(*on)));
             }
         }
         Ctl::Status { text, tone } => {
@@ -643,7 +767,7 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                 }
                 g.text_aligned(title, x, cy - 8.5, sans(12.5, 600), fg, 1.0, w, crate::gfx::Align::Center);
             }
-            hits.push(Hit { r, tag: *tag, kind: HitKind::Value(0.0) });
+            hits.push(Hit::new(r, *tag, 0.0, in_row(title), Role::Button));
         }
         Ctl::Keys(keys) => {
             if draw {
@@ -654,7 +778,7 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                     g.round(R::new(kx, cy - 10.0, w, 22.0), 5.0, 0x3a3a3a, 1.0);
                     let r = R::new(kx, cy - 11.0, w, 22.0);
                     g.round(r, 5.0, 0x1f1f1f, 1.0);
-                    g.round_stroke(r, 5.0, 0x3a3a3a, 1.0, 1.0);
+                    g.round_stroke(r, 5.0, 0x3d3d3d, 1.0, 1.0);
                     g.text_aligned(k, kx, cy - 8.0, f, TEXT, 1.0, w, crate::gfx::Align::Center);
                     kx += w + 4.0;
                 }
@@ -672,28 +796,30 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                 g.line(vx - 3.5, vy - 1.5, vx, vy + 2.0, TEXT, 0.7, 1.5);
                 g.line(vx, vy + 2.0, vx + 3.5, vy - 1.5, TEXT, 0.7, 1.5);
             }
-            hits.push(Hit { r, tag: *tag, kind: HitKind::Select { items: items.clone(), selected: *selected } });
+            let now = items.get(*selected).map_or("not chosen", |s| s);
+            hits.push(Hit { r, tag: *tag, kind: HitKind::Select { items: items.clone(), selected: *selected }, name: in_row(now), role: Role::List });
         }
         Ctl::Seg { items, selected, tag } => {
             let w = ctl_w(g, c);
             if draw {
                 let r = R::new(x, cy - 13.0, w, 26.0);
                 g.round(r, 7.0, 0x1f1f1f, 1.0);
-                g.round_stroke(r, 7.0, LINE, 1.0, 1.0);
+                g.round_stroke(r, 7.0, CTL_LINE, 1.0, 1.0);
             }
             let f = sans(12.0, 400);
             let mut sx = x + 2.0;
             for (i, it) in items.iter().enumerate() {
                 let iw = g.text_w(it, f) + 20.0;
                 let r = R::new(sx, cy - 11.0, iw, 22.0);
+                let on = i == *selected;
                 if draw {
-                    let on = i == *selected;
                     if on {
                         g.round(r, 5.0, 0x2c2c2c, 1.0);
+                        g.fill(R::new(sx + 9.0, cy + 8.0, iw - 18.0, 2.0), AMBER, 1.0);
                     }
                     g.text(it, sx + 10.0, cy - 8.0, f, if on { AMBER } else { MUTED }, 1.0, iw);
                 }
-                hits.push(Hit { r, tag: *tag, kind: HitKind::Value(i as f64) });
+                hits.push(Hit::new(R::new(sx, cy - 13.0, iw, 26.0), *tag, i as f64, in_row(it), Role::Choice(on)));
                 sx += iw;
             }
         }
@@ -703,7 +829,7 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                 g.round(r, 5.0, CTL, 1.0);
                 g.round_stroke(r, 5.0, CTL_LINE, 1.0, 1.0);
             }
-            hits.push(Hit { r, tag: *tag, kind: HitKind::Input { text: text.clone(), placeholder: placeholder.clone() } });
+            hits.push(Hit { r, tag: *tag, kind: HitKind::Input { text: text.clone(), placeholder: placeholder.clone() }, name: in_row(""), role: Role::Text });
         }
         Ctl::Emoji { items, selected, tag } => emoji_row(g, items, *selected, *tag, x, cy, 28.0, hits, draw),
         Ctl::Swatches { colors, selected, tag } => {
@@ -716,7 +842,7 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                     }
                     g.circle(sx + 11.0, cy, 11.0, *col, 1.0);
                 }
-                hits.push(Hit { r, tag: *tag, kind: HitKind::Value(i as f64) });
+                hits.push(Hit::new(r, *tag, i as f64, in_row(&format!("colour {}", i + 1)), Role::Choice(i == *selected)));
             }
         }
         Ctl::Slider { steps, value, label, tag } => {
@@ -732,7 +858,7 @@ fn paint_ctl(g: &Gfx, c: &Ctl, x: f32, cy: f32, hits: &mut Vec<Hit>, press: Opti
                 let lf = mono(11.5, 400);
                 g.text_aligned(label, x + 124.0, cy - 8.0, lf, MUTED, 1.0, 36.0, crate::gfx::Align::Right);
             }
-            hits.push(Hit { r: R::new(x, cy - 12.0, 116.0, 24.0), tag: *tag, kind: HitKind::Slider { track, steps: *steps } });
+            hits.push(Hit { r: R::new(x, cy - 12.0, 116.0, 24.0), tag: *tag, kind: HitKind::Slider { track, steps: *steps, value: *value }, name: in_row(label), role: Role::Slider });
         }
         Ctl::Text(t) => {
             if draw {

@@ -22,6 +22,8 @@ use windows::core::w;
 const PAGE_DIGITIZER: u16 = 0x0D;
 const USAGE_TOUCHPAD: u16 = 0x05;
 const USAGE_TIP: u16 = 0x42;
+/// Set while a contact is a finger; clear for a palm. Every precision touchpad has it.
+const USAGE_CONFIDENCE: u16 = 0x47;
 const USAGE_CONTACT_ID: u16 = 0x51;
 const USAGE_CONTACT_COUNT: u16 = 0x54;
 const PAGE_DESKTOP: u16 = 0x01;
@@ -40,6 +42,8 @@ struct Finger {
     link: u16,
     max_x: f64,
     max_y: f64,
+    /// Reports whether the contact is a finger or a palm.
+    confidence: bool,
 }
 
 struct Device {
@@ -80,6 +84,22 @@ fn device(h: HANDLE) -> Option<Device> {
             return None;
         }
         let usage = |c: &HIDP_VALUE_CAPS| if c.IsRange { c.Anonymous.Range.UsageMin } else { c.Anonymous.NotRange.Usage };
+        let mut bn = caps.NumberInputButtonCaps;
+        let mut bcaps = vec![HIDP_BUTTON_CAPS::default(); bn as usize];
+        if bn > 0 && HidP_GetButtonCaps(HidP_Input, bcaps.as_mut_ptr(), &mut bn, pp) != HIDP_STATUS_SUCCESS {
+            bn = 0;
+        }
+        let has_confidence = |link: u16| {
+            bcaps.iter().take(bn as usize).any(|b| {
+                b.UsagePage == PAGE_DIGITIZER
+                    && b.LinkCollection == link
+                    && if b.IsRange {
+                        (b.Anonymous.Range.UsageMin..=b.Anonymous.Range.UsageMax).contains(&USAGE_CONFIDENCE)
+                    } else {
+                        b.Anonymous.NotRange.Usage == USAGE_CONFIDENCE
+                    }
+            })
+        };
         let mut fingers: Vec<Finger> = Vec::new();
         for c in vcaps.iter().take(n as usize).filter(|c| c.UsagePage == PAGE_DESKTOP && usage(c) == USAGE_X) {
             let max_y = vcaps
@@ -87,7 +107,7 @@ fn device(h: HANDLE) -> Option<Device> {
                 .find(|y| y.UsagePage == PAGE_DESKTOP && usage(y) == USAGE_Y && y.LinkCollection == c.LinkCollection)
                 .map_or(1.0, |y| y.LogicalMax.max(1) as f64);
             if !fingers.iter().any(|f| f.link == c.LinkCollection) {
-                fingers.push(Finger { link: c.LinkCollection, max_x: c.LogicalMax.max(1) as f64, max_y });
+                fingers.push(Finger { link: c.LinkCollection, max_x: c.LogicalMax.max(1) as f64, max_y, confidence: has_confidence(c.LinkCollection) });
             }
         }
         (!fingers.is_empty()).then_some(Device { preparsed, fingers })
@@ -153,6 +173,7 @@ impl Touchpad {
                     let _ = HidP_GetUsageValue(HidP_Input, PAGE_DIGITIZER, Some(f.link), USAGE_CONTACT_ID, &mut id, pp, &report);
                     HidP_GetUsages(HidP_Input, PAGE_DIGITIZER, Some(f.link), usages.as_mut_ptr(), &mut n, pp, &mut report) == HIDP_STATUS_SUCCESS
                         && usages[..n as usize].contains(&USAGE_TIP)
+                        && (!f.confidence || usages[..n as usize].contains(&USAGE_CONFIDENCE))
                 };
                 self.frame.insert(id, (tip, x as f64 / f.max_x, 1.0 - y as f64 / f.max_y));
                 self.seen += 1;

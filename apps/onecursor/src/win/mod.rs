@@ -18,6 +18,7 @@ mod macros {
 
 mod core;
 mod log;
+mod store;
 
 use oc_engine::{Point, Rect, Side};
 use oc_windows::arrange::{Event, Model, Page};
@@ -37,6 +38,21 @@ pub enum ToCore {
     Menu(u32),
     /// Something happened in the oneCursor window.
     Window(Event),
+    /// Windows' colours, text size, contrast or animation settings may have changed.
+    LooksChanged,
+    /// Work finished on a helper thread.
+    Done(Done),
+    /// The test driver: change the app's (pretend) state and answer.
+    #[cfg(debug_assertions)]
+    Dev(String, Sender<String>),
+}
+
+/// Results of work that would hold up the core thread.
+pub enum Done {
+    /// This PC's clipboard, to type on a device.
+    Clipboard(oc_engine::TargetId, Option<String>),
+    /// Starting at sign-in was changed (or not).
+    Login { wanted: bool, ok: bool },
 }
 
 /// To the main (UI) thread.
@@ -50,6 +66,14 @@ pub enum ToUi {
     Prompt { title: String, message: String, default: String, ok: String, tag: u32 },
     /// A message box (diagnostics, explanations).
     Info { title: String, message: String },
+    /// Ask before doing something: `ok` sends `Event::Form(tag, 1)`.
+    Confirm { title: String, message: String, ok: String, danger: bool, tag: u32 },
+    /// A short message in the window that goes away by itself.
+    Toast(String),
+    /// A notification at the tray (the window may be closed).
+    Notify { title: String, message: String },
+    /// Colours and size of the window.
+    Looks { theme: oc_windows::paint::Theme, zoom: f32, animate: bool },
     /// Put the caret in the window's input with this tag and open the Windows
     /// emoji panel (it types into that input).
     EmojiPanel(u32),
@@ -90,10 +114,8 @@ struct Ui {
     rx: Receiver<ToUi>,
     core_tx: Sender<ToCore>,
     core_hwnd: isize,
-    tray: Option<Tray>,
     menu: Vec<MenuEntry>,
     status: (Status, String),
-    taskbar_created: u32,
     /// Window work taken out of the borrow (it can re-enter this procedure).
     later: Vec<ToUi>,
 }
@@ -112,6 +134,16 @@ fn anim(f: impl FnOnce(&Animator)) {
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+}
+
+/// Use the tray icon. It is taken out while Explorer answers, so whatever arrives
+/// meanwhile finds nothing borrowed.
+fn with_tray(f: impl FnOnce(&mut Tray)) {
+    if let Some(mut t) = TRAY.with(|t| t.borrow_mut().take()) {
+        f(&mut t);
+        TRAY.with(|c| *c.borrow_mut() = Some(t));
+    }
 }
 
 impl Ui {
@@ -127,16 +159,19 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     match m {
         WM_UI_WAKE => {
             let mut quit = false;
+            let mut tray = None;
             UI.with(|u| {
-                let mut g = u.borrow_mut();
+                // Busy (this message arrived inside another one's work): come back to it.
+                let Ok(mut g) = u.try_borrow_mut() else {
+                    unsafe { SetTimer(Some(h), AGAIN_TIMER, 15, None) };
+                    return;
+                };
                 let Some(ui) = g.as_mut() else { return };
                 while let Ok(msg) = ui.rx.try_recv() {
                     match msg {
                         ToUi::Status { status, tip, menu } => {
                             if ui.status != (status, tip.clone()) {
-                                if let Some(t) = ui.tray.as_mut() {
-                                    t.set(status, &tip);
-                                }
+                                tray = Some((status, tip.clone()));
                                 ui.status = (status, tip);
                             }
                             ui.menu = menu;
@@ -146,9 +181,23 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                 }
             });
+            // Talking to Explorer can let other messages in: not while `UI` is borrowed.
+            if let Some((status, tip)) = tray {
+                with_tray(|t| t.set(status, &tip));
+            }
             // The window's own work runs outside the borrow: it pumps messages.
             let later = UI.with(|u| u.borrow_mut().as_mut().map(|ui| std::mem::take(&mut ui.later)).unwrap_or_default());
             for m in later {
+                // A test copy draws nothing on the real screen and makes no sound.
+                if system::dry() && matches!(m, ToUi::Cross { .. } | ToUi::Flash { .. } | ToUi::Proximity { .. } | ToUi::Sound(_) | ToUi::EmojiPanel(_)) {
+                    match m {
+                        ToUi::Cross { side, leaving, .. } => system::would(format!("play the crossing animation on the {side:?} edge ({})", if leaving { "leaving" } else { "arriving" })),
+                        ToUi::Sound(s) => system::would(format!("play the sound “{s}”")),
+                        ToUi::EmojiPanel(_) => system::would("open the Windows emoji panel".into()),
+                        _ => {}
+                    }
+                    continue;
+                }
                 match m {
                     ToUi::Model(model) => {
                         if window::is_open() {
@@ -159,6 +208,19 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     ToUi::Prompt { title, message, default, ok, tag } => window::prompt(&title, &message, &default, &ok, tag),
                     ToUi::Info { title, message } => window::info(&title, &message),
                     ToUi::EmojiPanel(tag) => window::emoji_panel(tag),
+                    ToUi::Confirm { title, message, ok, danger, tag } => window::confirm(&title, &message, &ok, danger, tag),
+                    ToUi::Toast(s) => window::toast(&s),
+                    ToUi::Notify { title, message } => {
+                        if system::dry() {
+                            system::would(format!("show a tray notification “{title}”: {message}"));
+                        } else {
+                            with_tray(|t| t.notify(&title, &message));
+                        }
+                    }
+                    ToUi::Looks { theme, zoom, animate } => {
+                        window::set_looks(theme, zoom, animate);
+                        with_tray(Tray::refresh);
+                    }
                     ToUi::Cross { look, at, display, side, leaving, speed } => anim(|a| a.cross(look, at, display, side, leaving, speed)),
                     ToUi::Flash { look, at, display, side } => anim(|a| a.flash(look, at, display, side)),
                     ToUi::Proximity { near, rgb } => {
@@ -177,11 +239,7 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         let _ = DestroyWindow(h);
                     }
                 }
-                UI.with(|u| {
-                    if let Some(ui) = u.borrow_mut().as_mut() {
-                        ui.tray = None;
-                    }
-                });
+                TRAY.with(|t| t.borrow_mut().take());
                 unsafe { PostQuitMessage(0) };
             }
             LRESULT(0)
@@ -201,6 +259,24 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             LRESULT(0)
         }
+        WM_TIMER if w.0 == AGAIN_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(h), AGAIN_TIMER);
+                let _ = PostMessageW(Some(h), WM_UI_WAKE, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            // Colours, text size, contrast or animation settings may have changed.
+            UI.with(|u| {
+                if let Ok(g) = u.try_borrow()
+                    && let Some(ui) = g.as_ref()
+                {
+                    ui.to_core(ToCore::LooksChanged);
+                }
+            });
+            LRESULT(0)
+        }
         WM_TIMER if w.0 == EXIT_TIMER => {
             unsafe {
                 let _ = KillTimer(Some(h), EXIT_TIMER);
@@ -212,6 +288,11 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
             LRESULT(0)
         }
+        #[cfg(debug_assertions)]
+        WM_TIMER if w.0 == DRIVE_TIMER => {
+            oc_windows::drive::step(&drive_app);
+            LRESULT(0)
+        }
         WM_TIMER if w.0 == SNAPSHOT_TIMER => {
             snapshot_step(h);
             LRESULT(0)
@@ -221,17 +302,10 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             LRESULT(0)
         }
         _ => {
-            let recreate = UI.with(|u| u.borrow().as_ref().is_some_and(|ui| ui.taskbar_created == m && m != 0));
-            if recreate {
+            if m != 0 && m == TASKBAR_CREATED.load(std::sync::atomic::Ordering::Relaxed) {
                 // Explorer restarted: put the icon back.
-                UI.with(|u| {
-                    if let Some(ui) = u.borrow_mut().as_mut() {
-                        let tip = ui.status.1.clone();
-                        if let Some(t) = ui.tray.as_mut() {
-                            t.add(&tip);
-                        }
-                    }
-                });
+                let tip = UI.with(|u| u.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| ui.status.1.clone()))).unwrap_or_default();
+                with_tray(|t| t.add(&tip));
                 return LRESULT(0);
             }
             unsafe { DefWindowProcW(h, m, w, l) }
@@ -241,6 +315,54 @@ unsafe extern "system" fn ui_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 
 const SNAPSHOT_TIMER: usize = 7;
 const EXIT_TIMER: usize = 8;
+const AGAIN_TIMER: usize = 10;
+/// The message Explorer broadcasts when it (re)starts.
+static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(debug_assertions)]
+const DRIVE_TIMER: usize = 9;
+
+/// Test driver commands about the app itself, answered by the core thread.
+#[cfg(debug_assertions)]
+fn drive_app(c: &str) -> String {
+    if c == "open" {
+        open_window();
+        return String::new();
+    }
+    if c == "tray" {
+        return UI.with(|u| {
+            u.borrow().as_ref().map_or(String::new(), |ui| {
+                let l: Vec<String> = ui
+                    .menu
+                    .iter()
+                    .map(|m| match m {
+                        MenuEntry::Title(t) => format!("  ({t})"),
+                        MenuEntry::Separator => "  ─────".into(),
+                        MenuEntry::Item { title, tag, checked, enabled } => {
+                            format!("  {}{title}{}   [menu {tag}]", if *checked { "✓ " } else { "" }, if *enabled { "" } else { " (greyed out)" }).replace('\t', "    ")
+                        }
+                        MenuEntry::Submenu { title, .. } => format!("  {title} ▸"),
+                    })
+                    .collect();
+                format!("tray icon tooltip: “{}”\n{}", ui.status.1, l.join("\n"))
+            })
+        });
+    }
+    if let Some(t) = c.strip_prefix("menu ").and_then(|t| t.trim().parse().ok()) {
+        UI.with(|u| {
+            if let Some(ui) = u.borrow().as_ref() {
+                ui.to_core(ToCore::Menu(t));
+            }
+        });
+        return String::new();
+    }
+    let (tx, rx) = channel();
+    UI.with(|u| {
+        if let Some(ui) = u.borrow().as_ref() {
+            ui.to_core(ToCore::Dev(c.to_string(), tx));
+        }
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_else(|_| "no answer from the app".into())
+}
 
 thread_local! {
     static SNAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -249,7 +371,7 @@ thread_local! {
 /// `ONECURSOR_SNAPSHOT=DIR` (development aid): picture every page of the window
 /// into DIR, then quit.
 fn snapshot_step(h: HWND) {
-    let Some(dir) = std::env::var_os("ONECURSOR_SNAPSHOT").map(std::path::PathBuf::from) else { return };
+    let Some(dir) = system::dev_env("ONECURSOR_SNAPSHOT").map(std::path::PathBuf::from) else { return };
     let n = SNAP.with(|c| c.get());
     SNAP.with(|c| c.set(n + 1));
     // Even steps switch page, odd steps (after the app has answered) take the picture.
@@ -288,13 +410,12 @@ fn open_window() {
 }
 
 fn show_menu() {
-    // Popup runs a nested loop: don't hold the borrow across it.
-    let picked = UI.with(|u| {
-        let g = u.borrow();
-        let ui = g.as_ref()?;
-        ui.tray.as_ref()?.popup(&ui.menu)
-    });
-    if let Some(t) = picked {
+    // The menu runs its own message loop, and those messages use `UI` and `TRAY`:
+    // hold neither while it is open.
+    let menu = UI.with(|u| u.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| ui.menu.clone())));
+    let hwnd = TRAY.with(|t| t.borrow().as_ref().map(Tray::hwnd));
+    let (Some(menu), Some(hwnd)) = (menu, hwnd) else { return };
+    if let Some(t) = tray::popup(hwnd, &menu) {
         UI.with(|u| {
             if let Some(ui) = u.borrow().as_ref() {
                 ui.to_core(ToCore::Menu(t));
@@ -312,7 +433,17 @@ fn attach_console() {
 
 pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(cursor::GUARD_ARG) {
+        if let Some(pid) = args.get(1).and_then(|p| p.parse().ok()) {
+            cursor::guard(pid);
+        }
+        return;
+    }
     display::set_dpi_aware();
+    unsafe {
+        // This thread draws, opens menus and answers screen readers.
+        let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED);
+    }
     match args.first().map(String::as_str) {
         Some("doctor") => {
             attach_console();
@@ -350,8 +481,28 @@ pub fn main() {
         _ => {}
     }
 
+    // One oneCursor at a time: two would both capture input and both advertise. Checked
+    // before touching anything the running copy uses (its log, the hidden cursor).
+    // A test copy with its own settings file (ONECURSOR_SETTINGS) may run beside the real one.
+    let test_copy = system::dev_env("ONECURSOR_SETTINGS").is_some();
+    let instance = system::single_instance()
+        .or_else(|| if system::dry() { system::single_instance_named(&format!("Local\\oneCursor.test.{}", std::process::id())) } else { None })
+        .or_else(|| if test_copy { system::single_instance_named("Local\\oneCursor.test") } else { None });
+    let Some(_instance) = instance else {
+        // Let the running copy come to the front, then ask it to show itself.
+        unsafe {
+            if let Ok(h) = FindWindowW(w!("oneCursorUi"), None) {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
+                let _ = PostMessageW(Some(h), WM_SHOW_REQUEST, WPARAM(0), LPARAM(0));
+            }
+        }
+        return;
+    };
+
     // Started at sign-in: stay in the tray (the window opens only when launched by hand).
-    let login = args.iter().any(|a| a == "--login");
+    let login = args.iter().any(|a| a == "--login") || system::started_by_startup_task();
     let log_path = system::data_dir().join("oneCursor.log");
     log::init(&log_path);
     // Release builds abort on panic, so nothing else would run: put the user's
@@ -359,25 +510,12 @@ pub fn main() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         cursor::emergency_restore();
-        log!("oneCursor crashed: {info}");
+        log::last_words(&format!("oneCursor crashed: {info}"));
         default_hook(info);
     }));
     if cursor::restore_after_crash() {
         log!("the cursor was hidden when oneCursor last ended: shown again");
     }
-    // One oneCursor at a time: two would both capture input and both advertise.
-    // A test copy with its own settings file (ONECURSOR_SETTINGS) may run beside the real one.
-    let test_copy = std::env::var_os("ONECURSOR_SETTINGS").is_some();
-    let instance = system::single_instance();
-    let Some(_instance) = instance.or_else(|| if test_copy { system::single_instance_named("Local\\oneCursor.test") } else { None }) else {
-        log!("another oneCursor is already running — asking it to show itself; this copy exits");
-        unsafe {
-            if let Ok(h) = FindWindowW(w!("oneCursorUi"), None) {
-                let _ = PostMessageW(Some(h), WM_SHOW_REQUEST, WPARAM(0), LPARAM(0));
-            }
-        }
-        return;
-    };
 
     let hwnd = match tray::hidden_window("oneCursorUi", Some(ui_proc)) {
         Ok(h) => h,
@@ -391,7 +529,7 @@ pub fn main() {
     let (hwnd_tx, hwnd_rx) = channel::<isize>();
     let link = UiLink { tx: ui_tx, hwnd: hwnd.0 as isize, core_tx: core_tx.clone() };
     // `ONECURSOR_SETTINGS` (testing): use another settings file.
-    let settings_path = std::env::var_os("ONECURSOR_SETTINGS").map(std::path::PathBuf::from).unwrap_or_else(|| system::settings_dir().join("config.toml"));
+    let settings_path = system::dev_env("ONECURSOR_SETTINGS").map(std::path::PathBuf::from).unwrap_or_else(|| system::settings_dir().join("config.toml"));
     let core_log = log_path.clone();
     let core = std::thread::Builder::new()
         .name("oneCursor core".into())
@@ -399,16 +537,17 @@ pub fn main() {
         .expect("core thread");
     let core_hwnd = hwnd_rx.recv().unwrap_or(0);
 
-    let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, std::sync::atomic::Ordering::Relaxed);
+    if !system::dry() {
+        TRAY.with(|t| *t.borrow_mut() = Some(Tray::new(hwnd, Status::Idle, "oneCursor")));
+    }
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
             rx: ui_rx,
             core_tx,
             core_hwnd,
-            tray: Some(Tray::new(hwnd, Status::Idle, "oneCursor")),
             menu: Vec::new(),
             status: (Status::Idle, "oneCursor".into()),
-            taskbar_created,
             later: Vec::new(),
         })
     });
@@ -423,10 +562,14 @@ pub fn main() {
     });
 
     // `ONECURSOR_EXIT_AFTER=MS` (development aid): quit by itself after MS.
-    if let Some(ms) = std::env::var("ONECURSOR_EXIT_AFTER").ok().and_then(|v| v.parse::<u32>().ok()) {
+    if let Some(ms) = system::dev_env("ONECURSOR_EXIT_AFTER").and_then(|v| v.to_str().and_then(|v| v.parse::<u32>().ok())) {
         unsafe { SetTimer(Some(hwnd), EXIT_TIMER, ms, None) };
     }
-    if std::env::var_os("ONECURSOR_SNAPSHOT").is_some() {
+    #[cfg(debug_assertions)]
+    if system::dry() {
+        unsafe { SetTimer(Some(hwnd), DRIVE_TIMER, 90, None) };
+    }
+    if system::dev_env("ONECURSOR_SNAPSHOT").is_some() {
         unsafe { SetTimer(Some(hwnd), SNAPSHOT_TIMER, 1200, None) };
     }
     let mut msg = MSG::default();
@@ -442,8 +585,10 @@ pub fn main() {
     log!("tray closed; waiting for the core thread");
     ANIM.with(|a| a.borrow_mut().take());
     UI.with(|u| u.borrow_mut().take());
+    TRAY.with(|t| t.borrow_mut().take());
     let _ = core.join();
     log!("exit");
+    log::flush();
 }
 
 /// Ctrl+C / closing the console (development builds): quit cleanly, releasing keys.

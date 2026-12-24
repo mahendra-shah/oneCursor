@@ -21,7 +21,10 @@ use oc_windows::feedback::{Look, Style};
 use oc_windows::cursor::CursorControl;
 use oc_windows::display::{self, Monitor};
 use oc_windows::names::{Guess, guess};
-use oc_windows::peripheral::{Peripheral, PeripheralEvent, SendResult, short};
+use super::store::{self, Prefs, Saver, ThemeChoice};
+use super::Done;
+use oc_windows::paint::Theme;
+use oc_windows::peripheral::{Air, Peripheral, PeripheralEvent, SendResult, masked, short};
 use oc_windows::tray::{MenuEntry, Status};
 use oc_windows::system;
 use std::cell::RefCell;
@@ -58,7 +61,7 @@ pub const A_STYLE: u32 = 29;
 pub const A_PREVIEW: u32 = 30;
 pub const A_ACCENT: u32 = 31;
 pub const A_SIZE: u32 = 32;
-/// Open the oneCursor window on its General page.
+/// Open the oneCursor window on its Settings page.
 pub const A_SETTINGS: u32 = 33;
 /// Which part of its edge a device covers (index into `SPANS`).
 pub const A_SPAN: u32 = 34;
@@ -70,8 +73,6 @@ pub const A_OPEN: u32 = 36;
 pub const A_SELECT: u32 = 37;
 /// Toggle "show this window at launch".
 pub const A_SHOWWIN: u32 = 38;
-/// Show a device on the Arrange page (from the Devices page).
-pub const A_ARRANGE_DEV: u32 = 40;
 /// Show devices that aren't connected in Arrange (header switch and General).
 pub const A_SHOW_OFFLINE: u32 = 42;
 /// Show this device in Arrange (inspector switch).
@@ -93,9 +94,7 @@ pub const A_REFRESH_BT: u32 = 52;
 pub const A_ADD_DONE: u32 = 54;
 pub const A_ADD_KIND: u32 = 55;
 pub const A_DEV_COLOUR: u32 = 56;
-pub const A_CONNECT_CARDS: u32 = 57;
 pub const A_CONNECT_SOUND: u32 = 58;
-pub const A_CARD_PREVIEW: u32 = 59;
 /// "Add a device…" in the tray.
 pub const A_ADD_MENU: u32 = 60;
 pub const A_LAYOUT: u32 = 61;
@@ -109,10 +108,37 @@ pub const A_LAYOUT_USE: u32 = 65;
 pub const A_LAYOUT_MENU: u32 = 66;
 /// Show or hide an iPhone/iPad's on-screen keyboard (Windows addition).
 pub const A_KEYBOARD: u32 = 70;
-/// Windows' own 3/4-finger swipes off, so swipes reach devices only (Windows addition).
-pub const A_SWIPES: u32 = 71;
 /// Open Windows' touchpad settings.
 pub const A_TOUCHPAD_SETTINGS: u32 = 72;
+pub const A_THEME: u32 = 73;
+pub const A_TEXT_SIZE: u32 = 74;
+/// Full-screen games keep the pointer.
+pub const A_GAMES: u32 = 75;
+/// Ctrl+Alt shortcuts from this PC.
+pub const A_KEYS: u32 = 76;
+/// Show or hide the symbols to choose from.
+pub const A_SYMBOLS: u32 = 77;
+/// Cross at this device's edge, or reach it by shortcut only.
+pub const A_USE_EDGE: u32 = 78;
+/// "Is this your old …?": yes (tag value 1) or no.
+pub const A_SAME: u32 = 79;
+pub const A_STARTUP_SETTINGS: u32 = 80;
+pub const A_PRIVACY: u32 = 81;
+pub const A_WEBSITE: u32 = 82;
+pub const A_WELCOME: u32 = 83;
+/// Back to this PC (tray).
+pub const A_BACK: u32 = 84;
+pub const A_TOUCH_DONE: u32 = 85;
+pub const A_REPORT: u32 = 86;
+pub const A_LICENCES: u32 = 87;
+/// Open the window on its Help page.
+pub const A_HELP: u32 = 88;
+
+const PRIVACY_URL: &str = "https://mahendra-shah.github.io/oneCursor/privacy.html";
+const WEBSITE_URL: &str = "https://mahendra-shah.github.io/oneCursor/";
+const REPORT_URL: &str = "https://github.com/mahendra-shah/oneCursor/issues";
+/// An engine span no pointer position falls on: the device has no edge, only shortcuts.
+const NO_EDGE: (f64, f64) = (0.499_901_37, 0.499_901_37);
 
 pub const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 /// Crossing animation sizes (Feedback › Size).
@@ -160,6 +186,8 @@ fn layout_of(d: &Device) -> Topology {
 /// Work done after the current hook callback or event returns (never inside one).
 enum Later {
     TypeClipboard(TargetId),
+    /// Install the input hooks (once, when the user has started oneCursor).
+    Hook,
     Rearm,
     /// Hide the cursor at this point (a device took over).
     Park(oc_engine::Point),
@@ -191,6 +219,11 @@ pub struct App {
     ready: BTreeSet<TargetId>,
     pub settings: Settings,
     settings_path: PathBuf,
+    saver: Saver,
+    pub prefs: Prefs,
+    prefs_path: PathBuf,
+    /// This thread's window, to be woken by helper threads.
+    wake: isize,
     pub log_path: PathBuf,
     interval_ms: f64,
     bt_on: bool,
@@ -199,6 +232,23 @@ pub struct App {
     later: Vec<Later>,
     /// Session locked: crossings held until it unlocks.
     locked: bool,
+    /// This PC is used from afar: its keyboard isn't the one being typed on.
+    afar: bool,
+    /// A full-screen game has the pointer.
+    game: bool,
+    /// Hooks and Bluetooth are running (after the welcome).
+    live: bool,
+    /// Colours, size and motion last sent to the window.
+    looks: Option<(Theme, f32, bool)>,
+    animate: bool,
+    /// Devices' last disconnection, and last "didn't arrive" repair (ms).
+    gone_at: BTreeMap<TargetId, f64>,
+    repaired_at: BTreeMap<TargetId, f64>,
+    /// Devices can't find this PC since (ms).
+    quiet_since: Option<f64>,
+    /// When a notice about an administrator window was last shown.
+    admin_told: f64,
+    last_device_change: f64,
     /// Per remote session: start, CPU seconds at start.
     session: Option<(Instant, f64)>,
     lat_motion: VecDeque<f64>,
@@ -212,6 +262,10 @@ pub struct App {
     /// Ctrl / Alt held (for Ctrl+Alt+K), and K swallowed for the keyboard toggle.
     mods: u8,
     k_swallowed: bool,
+    /// The touchpad scrolled or moved the pointer since the fingers came down (then a
+    /// pinch isn't one), and a swipe was made with them (one per touch).
+    pad_moved: bool,
+    pad_swiped: bool,
     touch_logged: bool,
     /// Reports due later, per device (media key releases).
     timed: VecDeque<(f64, TargetId, Command)>,
@@ -235,7 +289,9 @@ pub struct App {
     timer: HANDLE,
     /// Testing aid (`ONECURSOR_FAKE_DEVICE`): a device that is always "connected"
     /// (its reports go nowhere), to exercise crossing, parking and returning.
-    fake: Option<String>,
+    fake: BTreeSet<String>,
+    /// Test driver: pretend Bluetooth state.
+    dry_published: bool,
     /// The oneCursor window's state (page, selection, …): see `view.rs`.
     view: view::ViewState,
     ui: UiLink,
@@ -284,8 +340,39 @@ unsafe extern "system" fn core_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 with_app(|a| {
                     log!("going to sleep: releasing everything on the device");
                     a.run_engine(|e, now, out| e.suspend(now, out));
+                    a.run_later();
                 });
             }
+            const PBT_APMRESUMEAUTOMATIC: usize = 18;
+            if w.0 == PBT_APMRESUMEAUTOMATIC {
+                with_app(|a| {
+                    log!("awake again");
+                    a.release_all();
+                    a.periph.resumed();
+                });
+            }
+            LRESULT(1)
+        }
+        WM_ENDSESSION if w.0 != 0 => {
+            // Windows is shutting down or signing out, or the Store is updating this app:
+            // it ends as soon as this returns.
+            with_app(|a| {
+                a.run_engine(|e, now, out| e.suspend(now, out));
+                a.pump();
+                a.run_later();
+            });
+            oc_windows::cursor::emergency_restore();
+            super::log::flush();
+            LRESULT(0)
+        }
+        WM_DEVICECHANGE => {
+            // Perhaps a Bluetooth adapter was plugged in. These come in bursts.
+            with_app(|a| {
+                if a.now() - a.last_device_change > 3000.0 {
+                    a.last_device_change = a.now();
+                    a.periph.check();
+                }
+            });
             LRESULT(1)
         }
         WM_INPUT => {
@@ -339,10 +426,19 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
     if system::restore_touchpad_gestures() {
         log!("touchpad gestures were paused when oneCursor last ended: turned back on");
     }
-    let mut settings = Settings::load(&settings_path).unwrap_or_else(|e| {
-        log!("settings unreadable ({e}); starting fresh");
-        Settings::default()
-    });
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+        // Every key and mouse move on this PC waits for this thread.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+    let (mut settings, trouble) = store::load(&settings_path);
+    if let Some(t) = &trouble {
+        log!("{t}");
+    }
+    let prefs_path = settings_path.with_file_name("windows.txt");
+    let mut prefs = Prefs::load(&prefs_path);
+    // Whoever has devices already knows what oneCursor does.
+    prefs.welcomed |= !settings.devices.is_empty();
     if let Some(id) = settings.by_peer(OLD_PLACEHOLDER_PEER).map(|d| d.id) {
         settings.forget(id);
         log!("removed a placeholder device left by an earlier experimental build");
@@ -351,32 +447,31 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
     // Bluetooth events arrive on WinRT threads: hand them to this thread.
     let tx = ui.core_tx.clone();
     let wake = hwnd.0 as isize;
-    let periph = Peripheral::start(move |e| {
-        let _ = tx.send(ToCore::Bt(e));
-        unsafe {
-            let _ = PostMessageW(Some(HWND(wake as *mut _)), WM_CORE_WAKE, WPARAM(0), LPARAM(0));
-        }
-    });
-    // First-time iPhones/iPads get the absolute-pointer layout from their name.
-    {
-        let p = periph.clone();
-        periph.set_layout_resolver(move |peer| match p.name_of(peer).map(|n| guess(&n)) {
-            Some(Guess::Iphone | Guess::Ipad) => Some(Topology::CompositeAbsolute),
-            _ => None,
-        });
-    }
-    periph.set_layouts(settings.devices.iter().map(|d| (d.peer.clone(), layout_of(d))).collect());
+    let layouts = settings.devices.iter().map(|d| (d.peer.clone(), layout_of(d))).collect();
+    let periph = Peripheral::start(
+        move |e| {
+            let _ = tx.send(ToCore::Bt(e));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(wake as *mut _)), WM_CORE_WAKE, WPARAM(0), LPARAM(0));
+            }
+        },
+        layouts,
+        // First-time iPhones/iPads get the absolute-pointer layout from their name.
+        |name| match guess(name) {
+            Guess::Iphone | Guess::Ipad => Some(Topology::CompositeAbsolute),
+            Guess::Unknown => None,
+            _ => Some(Topology::Composite),
+        },
+    );
 
     let monitors = display::monitors();
     let mut engine = Engine::new(Config::default());
     engine.set_displays(monitors.iter().map(|m| m.rect).collect());
-    let info = oc_windows::peripheral::adapter_info();
     log!(
-        "oneCursor {} for Windows — {} device(s); Bluetooth {} (LE peripheral role: {}); {} monitor(s): {}",
+        "oneCursor {} for Windows{} — {} device(s); {} monitor(s): {}",
         env!("CARGO_PKG_VERSION"),
+        if system::packaged() { " (Store)" } else { "" },
         settings.devices.len(),
-        if info.present { info.address.as_str() } else { "adapter not found" },
-        if info.peripheral_role { "yes" } else { "NO" },
         monitors.len(),
         monitors.iter().map(|m| format!("{}×{} at {},{} ({}%)", m.rect.w, m.rect.h, m.rect.x, m.rect.y, (m.scale * 100.0).round())).collect::<Vec<_>>().join(", ")
     );
@@ -393,7 +488,11 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         busy: BTreeSet::new(),
         ready: BTreeSet::new(),
         settings,
+        saver: Saver::new(settings_path.clone()),
         settings_path,
+        prefs,
+        prefs_path,
+        wake,
         log_path,
         interval_ms: 30.0,
         bt_on: true,
@@ -401,6 +500,16 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         typing: VecDeque::new(),
         later: Vec::new(),
         locked: false,
+        afar: false,
+        game: false,
+        live: false,
+        looks: None,
+        animate: true,
+        gone_at: BTreeMap::new(),
+        repaired_at: BTreeMap::new(),
+        quiet_since: None,
+        admin_told: -1e9,
+        last_device_change: 0.0,
         session: None,
         lat_motion: VecDeque::new(),
         motion: VecDeque::new(),
@@ -409,6 +518,8 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         sink: oc_windows::touchpad::Sink::new(hwnd),
         mods: 0,
         k_swallowed: false,
+        pad_moved: false,
+        pad_swiped: false,
         touch_logged: false,
         timed: VecDeque::new(),
         prox_key: None,
@@ -426,18 +537,19 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         secure: false,
         unmapped_logged: BTreeSet::new(),
         timer,
-        fake: None,
+        fake: BTreeSet::new(),
+        dry_published: true,
         view: view::ViewState::default(),
         ui,
         events,
     };
     APP.with(|c| *c.borrow_mut() = Some(app));
-    if std::env::var_os("ONECURSOR_FAKE_DEVICE").is_some() {
+    if system::dev_env("ONECURSOR_FAKE_DEVICE").is_some() {
         with_app(|a| {
             let peer = "test-fake-device".to_string();
             let id = a.settings.register(&peer);
             a.settings.set_kind(id, DeviceKind::Android);
-            a.fake = Some(peer);
+            a.fake.insert(peer);
             log!("TEST: fake device #{id} on the right edge, always connected");
         });
     }
@@ -448,21 +560,34 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
         a.view.login = login;
     });
     with_app(|a| {
-        a.view.adapter = info;
-        // Memory at launch is taken once startup has settled (housekeeping).
+        if system::dry() {
+            a.view.adapter = oc_windows::peripheral::AdapterInfo { present: true, low_energy: true, peripheral_role: true, secure_connections: true, address: "00:00:00:00:00:00".into() };
+            a.view.adapter_known = true;
+        }
+        a.send_looks();
         // Launching oneCursor by hand opens its window (not when started at sign-in).
-        if !login && a.settings.show_window {
+        if !login && (a.settings.show_window || a.settings.devices.is_empty()) {
             a.show_window(Some(Page::Arrange));
         }
+        if let Some(t) = trouble {
+            a.ui.send(ToUi::Notify { title: "oneCursor's settings were damaged".into(), message: "The previous version is in use; check that your devices are where they should be.".into() });
+            log!("told the user: {t}");
+        }
+        if a.prefs.welcomed {
+            a.go_live();
+        }
+        // Asking Windows about sign-in may take a moment.
+        a.help(|| {
+            let on = system::refresh_login_item();
+            Done::Login { wanted: on, ok: true }
+        });
+        a.run_later();
     });
 
-    if !oc_windows::touchpad::register(hwnd) {
+    if system::dry() {
+        log!("test copy: no input hooks, no Bluetooth");
+    } else if !oc_windows::touchpad::register(hwnd) {
         log!("touchpad raw input unavailable: touchpad gestures won't reach devices");
-    }
-    if let Err(e) = capture::install(|raw| with_app(|a| a.on_raw(raw)).unwrap_or(false)) {
-        log!("input hooks could not be installed: {e}");
-    } else {
-        log!("input capture on");
     }
 
     // ------------------------------------------------------------- loop
@@ -494,7 +619,9 @@ pub fn run(events: Receiver<ToCore>, ui: UiLink, core_hwnd_out: std::sync::mpsc:
     system::restore_touchpad_gestures();
     let ui = with_app(|a| {
         log!("stats: sent {} reports, busy {}, dropped {}, input events {}", a.stats.sent, a.stats.busy, a.stats.dropped, a.stats.events);
-        a.cursor.restore(display::cursor_position());
+        if a.cursor.is_parked() {
+            a.cursor.restore(display::cursor_position());
+        }
         a.periph.shutdown();
         a.ui.clone()
     });
@@ -520,8 +647,87 @@ impl App {
 
     fn save(&mut self) {
         self.settings.remember_layout();
-        if let Err(e) = self.settings.save(&self.settings_path) {
-            log!("could not save settings: {e}");
+        self.saver.save(&self.settings);
+    }
+
+    pub(super) fn save_prefs(&self) {
+        let (p, path) = (self.prefs.clone(), self.prefs_path.clone());
+        // A few bytes; not on this thread all the same.
+        let _ = std::thread::Builder::new().name("oneCursor preferences".into()).spawn(move || {
+            static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one = ONE.lock();
+            p.save(&path);
+        });
+    }
+
+    /// Do something that may take a while on a thread of its own; the result comes back
+    /// as `ToCore::Done`.
+    pub(super) fn help(&self, f: impl FnOnce() -> Done + Send + 'static) {
+        let (tx, wake) = (self.ui.core_tx.clone(), self.wake);
+        let spawned = std::thread::Builder::new().name("oneCursor helper".into()).spawn(move || {
+            unsafe {
+                let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
+            }
+            let _ = tx.send(ToCore::Done(f()));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(wake as *mut _)), WM_CORE_WAKE, WPARAM(0), LPARAM(0));
+            }
+        });
+        if let Err(e) = spawned {
+            log!("helper thread: {e}");
+        }
+    }
+
+    fn on_done(&mut self, d: Done) {
+        match d {
+            Done::Clipboard(t, text) => self.type_text(t, text),
+            Done::Login { wanted, ok } => {
+                if !ok {
+                    log!("start with Windows: {} (refused)", if wanted { "on" } else { "off" });
+                    self.ui.send(ToUi::Confirm {
+                        title: "Windows didn't allow that".into(),
+                        message: "oneCursor is turned off under Startup apps, and only you can turn it on again there.".into(),
+                        ok: "Open Startup apps".into(),
+                        danger: false,
+                        tag: tag(A_STARTUP_SETTINGS, 0, 0),
+                    });
+                }
+                self.update_ui();
+            }
+        }
+    }
+
+    /// The user knows what oneCursor does (now, or from an earlier start): capture input
+    /// and go on the air.
+    pub(super) fn go_live(&mut self) {
+        if !self.live {
+            self.live = true;
+            self.periph.go();
+            self.later.push(Later::Hook);
+        }
+    }
+
+    /// Crossings are held: Windows (or someone elsewhere) has the keyboard.
+    fn on_hold(&self) -> bool {
+        self.locked || self.secure || self.afar
+    }
+
+    /// Colours, text size and motion: the user's choice here, or what Windows says.
+    fn send_looks(&mut self) {
+        let theme = if system::high_contrast() {
+            Theme::Contrast
+        } else {
+            match self.prefs.theme {
+                ThemeChoice::Light => Theme::Light,
+                ThemeChoice::Dark => Theme::Dark,
+                ThemeChoice::Windows => if system::theme_value("AppsUseLightTheme") == Some(1) { Theme::Light } else { Theme::Dark },
+            }
+        };
+        self.animate = system::animations_on();
+        let now = (theme, (self.prefs.size as f32 / 100.0 * system::text_size()).min(2.5), self.animate);
+        if self.looks != Some(now) {
+            self.looks = Some(now);
+            self.ui.send(ToUi::Looks { theme: now.0, zoom: now.1, animate: now.2 });
         }
     }
 
@@ -545,8 +751,13 @@ impl App {
     fn set_locked(&mut self, on: bool) {
         self.locked = on;
         log!("{}", if on { "session locked: control returns to this PC; crossings held until unlock" } else { "session unlocked: crossings resume" });
-        let hold = on || self.secure;
+        let hold = self.on_hold();
         self.run_engine(|e, now, out| e.set_hold(now, hold, out));
+        if on {
+            self.hide_glow();
+        } else {
+            self.release_all();
+        }
         self.update_ui();
     }
 
@@ -557,6 +768,10 @@ impl App {
         for t in targets.iter_mut() {
             let Some(d) = self.settings.by_id(t.id) else { continue };
             t.scroll_scale = if d.invert_scroll { -1.0 } else { 1.0 };
+            // Not said yet what it is, or reached by shortcut only: no live edge.
+            if d.kind == DeviceKind::Unknown || self.prefs.no_edge.contains(&d.peer) {
+                t.span = NO_EDGE;
+            }
             // A device drives the pointer it was actually given: an iPhone that connected
             // while unidentified has the plain layout until it reconnects.
             if matches!(t.mode, TargetMode::Absolute { .. }) && self.periph.served_layout(&d.peer) == Some(Topology::Composite) {
@@ -588,6 +803,18 @@ impl App {
                 ToCore::Bt(e) => self.on_peripheral(e),
                 ToCore::Menu(t) => self.on_menu(t),
                 ToCore::Window(e) => self.on_window(e),
+                ToCore::Done(d) => self.on_done(d),
+                ToCore::LooksChanged => {
+                    self.send_looks();
+                    // The tray follows the taskbar's colour.
+                    self.last_ui = None;
+                    self.update_ui();
+                }
+                #[cfg(debug_assertions)]
+                ToCore::Dev(c, answer) => {
+                    let r = self.on_dev(&c);
+                    let _ = answer.send(r);
+                }
             }
         }
     }
@@ -598,9 +825,27 @@ impl App {
             log!("{n}");
         }
         for l in std::mem::take(&mut self.later) {
+            // A test copy leaves the real cursor and hooks alone.
+            if system::dry() && !matches!(l, Later::TypeClipboard(_)) {
+                continue;
+            }
             match l {
                 Later::TypeClipboard(t) => self.type_clipboard(t),
-                Later::Park(p) => self.cursor.park(p),
+                Later::Hook => match capture::install(|raw| {
+                    // Busy (a message arrived inside another one's work): never let the
+                    // other device's input fall through to this PC.
+                    with_app(|a| a.on_raw(raw)).unwrap_or_else(|| capture::REMOTE.load(std::sync::atomic::Ordering::Relaxed))
+                }) {
+                    Ok(()) => log!("input capture on"),
+                    Err(e) => {
+                        log!("input hooks could not be installed: {e}");
+                        self.ui.send(ToUi::Notify { title: "oneCursor can't see the keyboard and mouse".into(), message: "Another program may be blocking it. Quit oneCursor and start it again.".into() });
+                    }
+                },
+                Later::Park(p) => {
+                    self.cursor.park(p);
+                    self.check_admin();
+                }
                 Later::Restore(p) => self.cursor.restore(p),
                 Later::Sink(at) => {
                     if let Some(s) = &self.sink {
@@ -628,6 +873,9 @@ impl App {
             }
             PeripheralEvent::Radio(on) => {
                 log!("bluetooth: {}", if on { "on" } else { "off" });
+                if self.bt_on != on {
+                    self.quiet_since = None;
+                }
                 self.bt_on = on;
                 if !on {
                     for s in self.scheds.values_mut() {
@@ -635,6 +883,33 @@ impl App {
                     }
                 }
                 self.update_ui();
+            }
+            PeripheralEvent::Adapter(a) => {
+                log!(
+                    "Bluetooth adapter: {} (LE peripheral role: {})",
+                    if a.present { masked(&a.address) } else { "not found".into() },
+                    if a.peripheral_role { "yes" } else { "NO" }
+                );
+                self.view.adapter = a;
+                self.view.adapter_known = true;
+                self.update_ui();
+            }
+            PeripheralEvent::Undelivered { peer } => {
+                // A lost release would leave a key or button held there: say "all up",
+                // once a second at most (it may really be gone).
+                let now = self.now();
+                if let Some(id) = self.settings.by_peer(&peer).map(|d| d.id)
+                    && self.repaired_at.get(&id).is_none_or(|t| now - t > 1000.0)
+                {
+                    self.repaired_at.insert(id, now);
+                    self.scheds.remove(&id);
+                    let s = self.sched(id);
+                    for c in [Command::Keyboard(KeyboardReport::EMPTY), Command::Buttons(0), Command::Consumer(0)] {
+                        s.push(&c);
+                    }
+                    self.pump();
+                    self.reschedule();
+                }
             }
             PeripheralEvent::Published { error: None } => log!("HID service published (keyboard, mouse, media keys)"),
             PeripheralEvent::Published { error: Some(e) } => log!("HID service FAILED to publish: {e}"),
@@ -644,16 +919,16 @@ impl App {
                 self.update_ui();
             }
             PeripheralEvent::Subscribed { peer, characteristic } => {
-                log!("host {} subscribed {characteristic}", short(&peer));
+                log!("host {} subscribed {characteristic}", masked(&peer));
                 self.adopt(&peer);
                 self.update_link_for(&peer);
             }
             PeripheralEvent::Unsubscribed { peer, characteristic } => {
-                log!("host {} unsubscribed {characteristic}", short(&peer));
+                log!("host {} unsubscribed {characteristic}", masked(&peer));
                 self.update_link_for(&peer);
             }
             PeripheralEvent::Connection { peer, connected } => {
-                log!("host {} link {}", short(&peer), if connected { "up" } else { "down" });
+                log!("host {} link {}", masked(&peer), if connected { "up" } else { "down" });
                 self.update_link_for(&peer);
             }
             PeripheralEvent::Name { peer, name } => {
@@ -662,7 +937,7 @@ impl App {
                 }
             }
             PeripheralEvent::LayoutServed { peer, topology } => {
-                let who = self.settings.by_peer(&peer).map(|d| d.name.clone()).unwrap_or_else(|| format!("host {}", short(&peer)));
+                let who = self.settings.by_peer(&peer).map(|d| d.name.clone()).unwrap_or_else(|| format!("host {}", masked(&peer)));
                 log!("{who} reads the report layout: given {topology:?}");
                 // Its reports are now packed for this layout: start a fresh scheduler.
                 if let Some(id) = self.settings.by_peer(&peer).map(|d| d.id) {
@@ -672,57 +947,102 @@ impl App {
             }
             PeripheralEvent::Write { peer, characteristic: "keyboard_output", value } => {
                 let leds = value.first().copied().unwrap_or(0);
-                log!("host {} wrote keyboard LEDs = {leds:#04x} (caps lock {})", short(&peer), if leds & 2 != 0 { "ON" } else { "off" });
+                log!("host {} wrote keyboard LEDs = {leds:#04x} (caps lock {})", masked(&peer), if leds & 2 != 0 { "ON" } else { "off" });
             }
-            PeripheralEvent::Write { peer, characteristic, value } => log!("host {} wrote {characteristic} = {value:02x?}", short(&peer)),
+            PeripheralEvent::Write { peer, characteristic, value } => log!("host {} wrote {characteristic} = {value:02x?}", masked(&peer)),
             PeripheralEvent::Log(s) => log!("{s}"),
         }
     }
 
     /// A device that subscribed: remember it if it's new.
-    fn adopt(&mut self, peer: &str) {
-        if self.settings.by_peer(peer).is_some() {
+    pub(super) fn adopt(&mut self, peer: &str) {
+        // Removed a moment ago: it stays away until it is added again.
+        if peer.is_empty() || self.settings.by_peer(peer).is_some() || self.view.forgotten.contains(peer) {
             return;
         }
         let id = self.settings.register(peer);
+        self.settle(id);
+        let (adding, said) = (self.view.adding, self.view.add_kind);
         self.view.adding = false;
-        log!("new device {} registered as #{id}; opening the window to set it up", short(peer));
+        log!("new device {} registered as #{id}", masked(peer));
         if let Some(name) = self.periph.name_of(peer) {
             self.identify(id, &name);
         }
+        // Its name says nothing, but the user said what they were adding.
+        if adding
+            && let Some(kind) = said.and_then(|i| view::ADD_KINDS.get(i)).and_then(|k| k.2)
+            && self.settings.by_id(id).is_some_and(|d| d.kind == DeviceKind::Unknown)
+        {
+            self.set_kind(id, kind);
+        }
+        self.periph.set_expected(None);
         self.save();
         self.sync_targets();
-        // Show it in the window, selected, to say what it is and where it sits.
+        // Show it in the window, selected, to say what it is and where it sits. A window
+        // nobody asked for would be in the way of whatever this PC is being used for.
         self.view.new_device = Some(id);
         self.view.selected = Some(id);
-        self.show_window(Some(Page::Arrange));
+        if adding || self.view.open {
+            self.show_window(Some(Page::Arrange));
+        } else {
+            self.ui.send(ToUi::Notify { title: format!("{} connected", self.name_of(id)), message: "Open oneCursor to say where it sits.".into() });
+        }
+    }
+
+    /// Give a new device a place of its own: never on top of another.
+    fn settle(&mut self, id: TargetId) {
+        let (parent, edge, span) = view::free_spot(&self.settings, id);
+        if let Some(d) = self.settings.by_id_mut(id) {
+            (d.parent, d.edge, d.span) = (parent, edge, span);
+        }
+    }
+
+    /// Set what a device is. A name the user chose stays, and a phone or computer isn't
+    /// left lying on its side by what it was before.
+    pub(super) fn set_kind(&mut self, id: TargetId, kind: DeviceKind) {
+        let before = self.settings.by_id(id).map(|d| (d.name.clone(), d.kind));
+        self.settings.set_kind(id, kind);
+        if let (Some((name, was)), Some(d)) = (before, self.settings.by_id_mut(id)) {
+            if !view::is_default_name(&name) {
+                d.name = name;
+            }
+            if was != kind && !matches!(kind, DeviceKind::Ipad | DeviceKind::AndroidTablet) {
+                d.landscape = false;
+            }
+        }
     }
 
     /// Name a device from Windows' record of it; its kind follows when the name says so.
     fn identify(&mut self, id: TargetId, name: &str) {
         let Some(d) = self.settings.by_id(id) else { return };
-        let (peer, kind, had) = (d.peer.clone(), d.kind, d.address.clone());
+        let (peer, kind, had, old) = (d.peer.clone(), d.kind, d.address.clone(), d.name.clone());
         let new_kind = match (kind, guess(name)) {
             (DeviceKind::Unknown, Guess::Iphone) => DeviceKind::Iphone,
             (DeviceKind::Unknown, Guess::Ipad) => DeviceKind::Ipad,
             (DeviceKind::Unknown, Guess::Android) => DeviceKind::Android,
             (DeviceKind::Unknown, Guess::AndroidTablet) => DeviceKind::AndroidTablet,
+            (DeviceKind::Unknown, Guess::Tv) => DeviceKind::AndroidTv,
             (DeviceKind::Unknown, Guess::Computer) => DeviceKind::Computer,
             (k, _) => k,
         };
         let address = short(&peer);
-        if had.as_deref() == Some(address.as_str()) && new_kind == kind && self.settings.by_id(id).is_some_and(|d| d.name == name) {
+        if had.as_deref() == Some(address.as_str()) && new_kind == kind && (old == name || !view::is_default_name(&old)) {
             return;
         }
         self.settings.identify(id, name, new_kind, &address);
-        log!("#{id} ({address}) is \"{name}\" per Windows; type {}", new_kind.label());
+        if !view::is_default_name(&old)
+            && let Some(d) = self.settings.by_id_mut(id)
+        {
+            d.name = old;
+        }
+        log!("#{id} ({}) named by Windows; type {}", masked(&peer), new_kind.label());
         self.save();
         self.sync_targets();
     }
 
     fn update_link_for(&mut self, peer: &str) {
         let Some(id) = self.settings.by_peer(peer).map(|d| d.id) else { return };
-        let r = self.periph.is_ready_for(peer) || self.fake.as_deref() == Some(peer);
+        let r = self.periph.is_ready_for(peer) || self.fake.contains(peer);
         if r == self.ready.contains(&id) {
             return;
         }
@@ -737,7 +1057,15 @@ impl App {
         log!("{} {}", self.name_of(id), if r { "connected — ready" } else { "disconnected" });
         self.run_engine(|e, now, out| e.set_link(now, id, r, out));
         self.note_link(id, r);
-        if r && self.settings.feedback.connect_sound {
+        // A link that drops for a moment (or everything reconnecting at start) isn't news.
+        let now = self.now();
+        let gone = match self.gone_at.get(&id) {
+            Some(t) => now - t,
+            None => now,
+        };
+        if !r {
+            self.gone_at.insert(id, now);
+        } else if self.settings.feedback.connect_sound && gone > 15_000.0 && !self.on_hold() {
             self.ui.send(ToUi::Sound("Pop"));
         }
         self.update_ui();
@@ -750,7 +1078,16 @@ impl App {
             return false;
         }
         self.stats.events += 1;
+        let remote = self.engine.is_remote();
         let input = match raw {
+            // A game has the pointer: pushing at its edge must not take it away.
+            Raw::Move { .. } if !remote && self.game && self.prefs.games => return false,
+            Raw::Char(c) => {
+                if remote {
+                    self.type_char(c);
+                }
+                return remote;
+            }
             Raw::Move { pt, from } => {
                 // Movement in "points" (physical pixels / scale), like the Mac's deltas.
                 let scale = display::monitor_at(&self.monitors, from).map_or(1.0, |m| m.scale);
@@ -760,11 +1097,15 @@ impl App {
                 }
                 let pos = display::clamp_to(&self.monitors, pt);
                 self.note_motion(dx.abs() + dy.abs());
+                self.pad_moved = true;
                 self.update_proximity(pos);
                 Input::Motion { dx, dy, pos }
             }
             Raw::Button { index, down } => Input::Button { index, down },
-            Raw::Wheel { v, h } => Input::Scroll { v, h },
+            Raw::Wheel { v, h } => {
+                self.pad_moved = true;
+                Input::Scroll { v, h }
+            }
             Raw::Key { usage, down, repeat } => Input::Key { usage, down, repeat },
             Raw::Consumer { usage, down } => Input::Consumer { usage, down },
             Raw::Other { down, vk, scan, extended } => {
@@ -776,6 +1117,9 @@ impl App {
         };
         if let Input::Key { usage, down, repeat } = input {
             const K: u8 = 0x0E;
+            const W: u8 = 0x1A;
+            const DIGIT_1: u8 = 0x1E;
+            const DIGIT_9: u8 = 0x26;
             let bit = match usage {
                 0xE0 | 0xE4 => 1,
                 0xE2 | 0xE6 => 2,
@@ -783,6 +1127,18 @@ impl App {
             };
             if bit != 0 {
                 if down { self.mods |= bit } else { self.mods &= !bit }
+            }
+            // Other programs use Ctrl + Alt chords too (and AltGr types with them): they
+            // keep the ones that have nowhere to go.
+            if !remote && down && self.mods == 3 {
+                let leads = match usage {
+                    DIGIT_1..=DIGIT_9 => Some(self.settings.devices.get((usage - DIGIT_1) as usize).is_some_and(|d| self.engine.is_linked(d.id))),
+                    W => Some(!self.ready.is_empty()),
+                    _ => None,
+                };
+                if leads.is_some_and(|l| !l || !self.prefs.keys) {
+                    return false;
+                }
             }
             // Ctrl + Alt + K on an iPhone/iPad: show or hide its on-screen keyboard.
             if usage == K {
@@ -850,6 +1206,12 @@ impl App {
                     self.prox_key = None;
                     self.ui.send(ToUi::Proximity { near: None, rgb: [0.0; 3] });
                     self.cross_feedback(true, park, target);
+                    if !self.prefs.been_back {
+                        self.ui.send(ToUi::Notify {
+                            title: format!("You're on {}", self.name_of(target)),
+                            message: "To come back, push the pointer out the way it went in, or press the left Ctrl key three times.".into(),
+                        });
+                    }
                     self.update_ui();
                 }
                 Command::ExitRemote { restore, reason, target } => {
@@ -857,6 +1219,10 @@ impl App {
                     self.later.push(Later::Restore(restore));
                     self.later.push(Later::Sink(None));
                     self.route = None;
+                    if !self.prefs.been_back {
+                        self.prefs.been_back = true;
+                        self.save_prefs();
+                    }
                     if let Some((t0, cpu0)) = self.session.take() {
                         let secs = t0.elapsed().as_secs_f64();
                         if secs > 1.0 {
@@ -895,9 +1261,6 @@ impl App {
                 Command::TypeClipboard { target } => self.later.push(Later::TypeClipboard(target)),
                 hid => {
                     let Some(t) = self.route else { continue };
-                    if matches!(hid, Command::Buttons(b) if b != 0) {
-                        log!("click → {}: {hid:?}", self.name_of(t));
-                    }
                     self.sched(t).push(&hid);
                 }
             }
@@ -1037,7 +1400,15 @@ impl App {
         if self.route != Some(target) {
             return;
         }
-        let Some(text) = system::clipboard_text() else {
+        // The program that owns the clipboard may take its time to hand it over.
+        self.help(move || Done::Clipboard(target, system::clipboard_text()));
+    }
+
+    fn type_text(&mut self, target: TargetId, text: Option<String>) {
+        if self.route != Some(target) {
+            return;
+        }
+        let Some(text) = text else {
             log!("clipboard: no text on this PC's clipboard to type on {}", self.name_of(target));
             return;
         };
@@ -1048,6 +1419,14 @@ impl App {
         }
         log!("clipboard: typing {typed} character(s) on {}; any key stops it", self.name_of(target));
         self.typing = script;
+        self.reschedule();
+    }
+
+    /// A character without a key of its own (touch keyboard, dictation, text expander).
+    fn type_char(&mut self, c: char) {
+        let start = self.typing.back().map_or(self.now(), |(t, _)| t + TYPE_GAP_MS);
+        let (script, _, _) = typing_script(start, &c.to_string());
+        self.typing.extend(script);
         self.reschedule();
     }
 
@@ -1091,7 +1470,14 @@ impl App {
                     });
                 }
             }
-            A_KIND => self.reconfigure(id, |s| s.set_kind(id, DeviceKind::ALL[val.min(DeviceKind::ALL.len() - 1)])),
+            A_KIND => {
+                let kind = DeviceKind::ALL[val.min(DeviceKind::ALL.len() - 1)];
+                self.reconfigure(id, |_| {});
+                self.set_kind(id, kind);
+                self.save();
+                self.sync_targets();
+            }
+            A_BACK => self.run_engine(|e, now, out| e.suspend(now, out)),
             A_TV => self.reconfigure(id, |s| {
                 if let Some(d) = s.by_id_mut(id) {
                     d.tv_control = if val == 1 { TvControl::Dpad } else { TvControl::Pointer };
@@ -1113,31 +1499,39 @@ impl App {
                 }
             }),
             A_FORGET => {
+                let Some(peer) = self.settings.by_id(id).map(|d| d.peer.clone()) else { return };
                 let name = self.name_of(id);
-                self.reconfigure(id, |s| s.forget(id));
-                log!("{name} forgotten (if it is still paired in Windows Bluetooth settings, remove it there too)");
+                self.reconfigure(id, |s| view::remove_device(s, id));
+                self.ready.remove(&id);
+                self.gone_at.remove(&id);
+                self.prefs.no_edge.retain(|p| *p != peer);
+                self.save_prefs();
+                self.periph.unpair_device(&peer);
+                self.view.forgotten.insert(peer);
+                self.sync_targets();
+                log!("{name} removed");
             }
             A_PAUSE => {
                 self.settings.paused = !self.settings.paused;
                 if self.settings.paused {
                     self.run_engine(|e, now, out| e.suspend(now, out));
+                    self.hide_glow();
                 }
+                // Keys pressed while paused were never seen.
+                self.release_all();
                 log!("{}", if self.settings.paused { "paused" } else { "resumed" });
                 self.save();
                 self.update_ui();
             }
             A_LOGIN => {
                 let on = !system::login_item();
-                let ok = system::set_login_item(on);
-                log!("open at login: {} {}", if on { "on" } else { "off" }, if ok { "" } else { "(FAILED)" });
-                if !ok {
-                    self.ui.send(ToUi::Info {
-                        title: "Couldn't change Open at sign-in".into(),
-                        message: "Windows didn't accept the change. Check Settings › Apps › Startup.".into(),
-                    });
-                }
-                self.update_ui();
+                self.help(move || Done::Login { wanted: on, ok: system::set_login_item(on) });
             }
+            A_STARTUP_SETTINGS => system::open_uri("ms-settings:startupapps"),
+            A_PRIVACY => system::open_uri(PRIVACY_URL),
+            A_WEBSITE => system::open_uri(WEBSITE_URL),
+            A_REPORT => system::open_uri(REPORT_URL),
+            A_HELP => self.show_window(Some(Page::Help)),
             // Feedback (the crossing overlay reads `settings.feedback`).
             A_GLOW => {
                 self.settings.feedback.glow = !self.settings.feedback.glow;
@@ -1170,16 +1564,10 @@ impl App {
             A_LOG => system::open_path(&self.log_path),
             A_OPEN_BT => system::open_uri("ms-settings:bluetooth"),
             A_KEYBOARD => self.toggle_keyboard(id),
-            A_SWIPES => {
-                let off = !system::swipes_off();
-                let ok = system::set_swipes_off(off);
-                log!("Windows' 3/4-finger swipes {} {}", if off { "off: swipes go to devices only" } else { "back on" }, if ok { "" } else { "(FAILED)" });
-                self.update_ui();
-            }
             A_TOUCHPAD_SETTINGS => system::open_uri("ms-settings:devices-touchpad"),
             A_QUIT => self.begin_shutdown("quit from menu"),
             A_OPEN => self.show_window(Some(Page::Arrange)),
-            A_SETTINGS => self.show_window(Some(Page::General)),
+            A_SETTINGS => self.show_window(Some(Page::Settings)),
             A_ADD_MENU => {
                 self.start_adding();
                 self.show_window(Some(Page::Arrange));
@@ -1236,8 +1624,18 @@ impl App {
             self.recognizer.update(&[]);
             return;
         };
+        if touches.is_empty() {
+            (self.pad_moved, self.pad_swiped) = (false, false);
+        }
         if let Some(g) = self.recognizer.update(&touches) {
-            self.send_gesture(t, g);
+            use oc_engine::gesture::Gesture;
+            match g {
+                // Two fingers that scroll drift apart too: not a pinch.
+                Gesture::Zoom(_) if self.pad_moved => {}
+                // A finger lifting late must not make a second swipe of one.
+                Gesture::Swipe { .. } if std::mem::replace(&mut self.pad_swiped, true) => {}
+                _ => self.send_gesture(t, g),
+            }
         }
     }
 
@@ -1289,13 +1687,6 @@ impl App {
         }
     }
 
-    /// Connection cards aren't drawn on Windows yet: play the connect sound instead.
-    fn preview_card(&self, _id: TargetId) {
-        if self.settings.feedback.connect_sound {
-            self.ui.send(ToUi::Sound("Pop"));
-        }
-    }
-
     /// The crossing look, in the device's own colour when that's chosen.
     fn look_for(&self, target: Option<TargetId>) -> Look {
         let f = &self.settings.feedback;
@@ -1340,6 +1731,7 @@ impl App {
     fn cross_feedback(&self, entering: bool, at: oc_engine::Point, target: TargetId) {
         let f = &self.settings.feedback;
         if f.glow
+            && self.animate
             && let Some(side) = self.settings.by_id(target).map(|d| d.edge.side())
             && let Some(m) = display::monitor_at(&self.monitors, at)
         {
@@ -1389,6 +1781,30 @@ impl App {
         self.ui.send(ToUi::Proximity { near: near.map(|(p, d, s, k, _)| (p, d, s, k)), rgb });
     }
 
+    fn hide_glow(&mut self) {
+        if self.prox_key.take().is_some() {
+            self.ui.send(ToUi::Proximity { near: None, rgb: [0.0; 3] });
+        }
+    }
+
+    /// The window in front belongs to a program run as administrator: Windows would give
+    /// it every key meant for the device. Come back and say so.
+    fn check_admin(&mut self) {
+        if !self.engine.is_remote() || !system::admin_window_in_front() {
+            return;
+        }
+        log!("an administrator window is in front and keeps the keyboard: back to this PC");
+        self.run_engine(|e, now, out| e.suspend(now, out));
+        let now = self.now();
+        if now - self.admin_told > 60_000.0 {
+            self.admin_told = now;
+            self.ui.send(ToUi::Notify {
+                title: "Click another window first".into(),
+                message: "The window in front runs as administrator, and Windows keeps the keyboard and mouse there. Click any other window, then cross again.".into(),
+            });
+        }
+    }
+
     /// Open the oneCursor window (on `page`, if given) or bring it to the front.
     pub(super) fn show_window(&mut self, page: Option<Page>) {
         self.view.open = true;
@@ -1400,34 +1816,40 @@ impl App {
     }
 
     fn status(&self) -> (Status, String) {
-        if !self.bt_on {
-            (Status::Off, "oneCursor — Bluetooth is off".into())
+        let h = self.health();
+        if !h.good {
+            (Status::Off, format!("oneCursor — {}", h.word))
         } else if self.settings.paused {
-            (Status::Paused, "oneCursor — paused".into())
+            (Status::Paused, "oneCursor — Paused".into())
         } else if let Some(t) = self.engine.active_target() {
-            (Status::Controlling, format!("oneCursor — controlling {}", self.name_of(t)))
+            (Status::Controlling, format!("oneCursor — on {}", self.name_of(t)))
         } else {
-            (Status::Idle, format!("oneCursor — {} connected", self.ready.len()))
+            (Status::Idle, format!("oneCursor — {}, {} connected", h.word, self.ready.len()))
         }
     }
 
     fn menu_entries(&self) -> Vec<MenuEntry> {
         let active = self.engine.active_target();
-        let status = if !self.bt_on {
-            "Bluetooth is off".to_string()
+        let h = self.health();
+        let status = if !h.good || !self.prefs.welcomed {
+            h.word
         } else if self.settings.paused {
-            "paused".to_string()
-        } else if self.locked || self.secure {
-            "on hold while a secure screen is up".to_string()
+            "Paused".to_string()
+        } else if self.on_hold() {
+            "On hold while a secure screen is up".to_string()
         } else if let Some(t) = active {
-            format!("controlling {}", self.name_of(t))
+            format!("On {}", self.name_of(t))
         } else if self.ready.is_empty() {
-            "waiting for devices".to_string()
+            "Waiting for devices".to_string()
         } else {
             format!("{} connected", self.ready.len())
         };
         // The tray is for getting somewhere fast; everything else lives in the window.
         let mut v = vec![MenuEntry::Title(format!("oneCursor — {status}")), MenuEntry::Separator];
+        if active.is_some() {
+            v.push(MenuEntry::item("Back to this PC\tCtrl Ctrl Ctrl", tag(A_BACK, 0, 0)));
+            v.push(MenuEntry::Separator);
+        }
         if self.settings.devices.is_empty() {
             v.push(MenuEntry::Title("No devices yet".into()));
         }
@@ -1459,10 +1881,19 @@ impl App {
         v.push(MenuEntry::item("Add a device…", tag(A_ADD_MENU, 0, 0)));
         v.push(MenuEntry::item("Open oneCursor…", tag(A_OPEN, 0, 0)));
         v.push(MenuEntry::item("Settings…", tag(A_SETTINGS, 0, 0)));
+        v.push(MenuEntry::item("Help…", tag(A_HELP, 0, 0)));
         v.push(MenuEntry::Separator);
         v.push(MenuEntry::check("Pause oneCursor", tag(A_PAUSE, 0, 0), self.settings.paused));
         v.push(MenuEntry::item("Quit oneCursor", tag(A_QUIT, 0, 0)));
         v
+    }
+
+    /// Can devices find this PC?
+    fn air(&self) -> Air {
+        if system::dry() {
+            return if self.dry_published { Air::Up } else { Air::Failed("test".into()) };
+        }
+        self.periph.air()
     }
 
     /// Send the tray its icon state and menu (only when something changed).
@@ -1491,15 +1922,42 @@ impl App {
                 log!("a secure screen has the keyboard (Ctrl+Alt+Del, UAC or lock): control returns to this PC");
             } else {
                 log!("secure screen gone: crossings resume");
-                // Its key releases never reached the hooks.
-                capture::forget_held();
             }
-            let hold = secure || self.locked;
+            let hold = self.on_hold();
             self.run_engine(|e, now, out| e.set_hold(now, hold, out));
-            if !secure {
-                self.release_stale_now();
+            if secure {
+                self.hide_glow();
+            } else {
+                // Its key releases never reached the hooks.
+                self.release_all();
             }
             self.update_ui();
+        }
+        // Someone uses this PC over Remote Desktop: its own keyboard and mouse are not
+        // the ones in their hands.
+        let afar = !system::dry() && unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+        if afar != self.afar {
+            self.afar = afar;
+            log!("{}", if afar { "remote desktop session: crossings held" } else { "remote desktop session ended" });
+            let hold = self.on_hold();
+            self.run_engine(|e, now, out| e.set_hold(now, hold, out));
+            self.update_ui();
+        }
+        let game = self.prefs.games && !self.engine.is_remote() && system::game_has_pointer();
+        if game != self.game {
+            self.game = game;
+            log!("{}", if game { "a full-screen game has the pointer: edges off (shortcuts still work)" } else { "no full-screen game any more: edges on" });
+            self.hide_glow();
+        }
+        if self.engine.is_remote() {
+            self.check_admin();
+            // The parked cursor moved by itself: Windows dropped the hooks, and input
+            // is going to this PC.
+            if let Some(at) = self.cursor.strayed().filter(|_| self.engine.is_remote()) {
+                log!("the parked cursor moved: hooking input again");
+                self.later.push(Later::Rearm);
+                self.later.push(Later::Park(at));
+            }
         }
         if !self.engine.is_remote() && !secure {
             let stale = capture::stale_keys();
@@ -1510,20 +1968,98 @@ impl App {
         }
     }
 
-    /// Tell the engine every modifier is up (after a secure screen took the keyboard).
-    fn release_stale_now(&mut self) {
-        let all: Vec<u8> = (0xE0..=0xE7).collect();
+    /// Forget everything held (a secure screen, a pause or sleep hid the releases).
+    fn release_all(&mut self) {
+        let mut all: Vec<u8> = (0xE0..=0xE7).collect();
+        all.extend(capture::forget_held());
         self.release_keys(&all);
+        self.mods = 0;
+        self.k_swallowed = false;
     }
 
     fn release_keys(&mut self, usages: &[u8]) {
         let now = self.now();
+        for u in usages {
+            match u {
+                0xE0 | 0xE4 => self.mods &= !1,
+                0xE2 | 0xE6 => self.mods &= !2,
+                _ => {}
+            }
+        }
         let mut out = std::mem::take(&mut self.out);
         for &usage in usages {
             let _ = self.engine.handle(now, Input::Key { usage, down: false, repeat: false }, &mut out);
         }
         self.apply(&mut out);
         self.out = out;
+    }
+
+    /// Test driver commands: a pretend device pairs, connects, drops; Bluetooth changes.
+    #[cfg(debug_assertions)]
+    fn on_dev(&mut self, c: &str) -> String {
+        let mut w = c.split_whitespace();
+        let (cmd, a, b) = (w.next().unwrap_or(""), w.next().unwrap_or(""), w.next().unwrap_or(""));
+        let id = a.parse::<TargetId>().ok();
+        match cmd {
+            // `pair <name>`: a new device finishes pairing, as Windows reports it.
+            "pair" => {
+                let name = c["pair".len()..].trim().to_string();
+                let peer = format!("test-{}-{}", self.settings.devices.len() + 1, name.replace(' ', "-"));
+                self.fake.insert(peer.clone());
+                self.adopt(&peer);
+                if let Some(id) = self.settings.by_peer(&peer).map(|d| d.id)
+                    && !name.is_empty()
+                {
+                    self.identify(id, &name);
+                }
+                self.update_link_for(&peer);
+                String::new()
+            }
+            "link" => {
+                let Some(peer) = id.and_then(|i| self.settings.by_id(i)).map(|d| d.peer.clone()) else { return "no such device".into() };
+                if b == "off" { self.fake.remove(&peer) } else { self.fake.insert(peer.clone()) };
+                self.update_link_for(&peer);
+                String::new()
+            }
+            // The pointer goes onto device N (`cross 0`: back).
+            "cross" => {
+                match id {
+                    Some(i) if i > 0 => self.run_engine(|e, now, out| e.enter_target(now, i, oc_engine::Point::new(500.0, 500.0), out)),
+                    _ => self.run_engine(|e, now, out| e.suspend(now, out)),
+                }
+                String::new()
+            }
+            "bluetooth" => {
+                self.bt_on = a != "off";
+                self.update_ui();
+                String::new()
+            }
+            "adapter" => {
+                self.view.adapter.present = a != "none";
+                self.view.adapter.peripheral_role = a == "ok";
+                self.dry_published = a == "ok";
+                self.update_ui();
+                String::new()
+            }
+            // `looks light|dark|contrast 1.5`: colours and text size.
+            "looks" => {
+                let theme = match a { "light" => Theme::Light, "contrast" => Theme::Contrast, _ => Theme::Dark };
+                self.ui.send(ToUi::Looks { theme, zoom: b.parse().unwrap_or(1.0), animate: true });
+                String::new()
+            }
+            "welcomed" => {
+                self.prefs.welcomed = true;
+                self.go_live();
+                self.update_ui();
+                String::new()
+            }
+            "devices" => self.settings.devices.iter().map(|d| format!("  #{} {} — {}, {}, {}", d.id, d.label(), d.kind.label(), self.settings.placement_label(d), self.peer_status(d).0)).collect::<Vec<_>>().join("\n"),
+            "quit" => {
+                self.begin_shutdown("test driver");
+                String::new()
+            }
+            _ => format!("unknown command `{c}`"),
+        }
     }
 
     // ------------------------------------------------------ housekeeping
@@ -1555,11 +2091,13 @@ impl App {
             self.last_monitors = now;
             self.refresh_monitors();
         }
+        if self.live && self.bt_on && self.air() == Air::Quiet {
+            self.quiet_since.get_or_insert(now);
+        } else {
+            self.quiet_since = None;
+        }
         if now - self.last_adv > 5000.0 {
             self.last_adv = now;
-            if self.bt_on {
-                self.periph.ensure_advertising();
-            }
             let peers: Vec<String> = self.settings.devices.iter().map(|d| d.peer.clone()).collect();
             for p in peers {
                 self.update_link_for(&p);
@@ -1567,7 +2105,8 @@ impl App {
         }
         // Get back in front of hooks installed since ours (remote-desktop clients), and
         // recover if Windows dropped ours after a timeout.
-        if now - self.last_rearm > 30_000.0 && !self.engine.is_remote() {
+        let every = if self.engine.is_remote() { 5_000.0 } else { 30_000.0 };
+        if self.live && now - self.last_rearm > every {
             self.last_rearm = now;
             self.later.push(Later::Rearm);
         }

@@ -103,6 +103,8 @@ pub fn scan_code_to_usage(scan: u32, extended: bool) -> Option<u8> {
             0x57 => 0x44,                // F11
             0x58 => 0x45,                // F12
             0x64..=0x6E => scan - 0x64 + 0x68, // F13..F23
+            0x71 | 0xF1 => 0x91,         // Hanja (LANG2)
+            0x72 | 0xF2 => 0x90,         // Hangul (LANG1)
             0x70 => 0x88,                // Kana (International2)
             0x73 => 0x87,                // Ro (International1)
             0x79 => 0x8A,                // Henkan (International4)

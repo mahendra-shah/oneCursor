@@ -839,6 +839,8 @@ struct EdgeState {
     flashes: Vec<SeamFlash>,
     /// (y along the edge, proximity 0..=1, colour)
     prox: Option<(f64, f64, [f64; 3])>,
+    /// The glow as last drawn.
+    prox_drawn: Option<(f64, f64, [f64; 3])>,
     /// Area drawn last frame (so it gets cleared too), canonical [x0, x1, y0, y1].
     last_rect: Option<Rect4>,
 }
@@ -1077,7 +1079,9 @@ impl Inner {
                 e.present(r);
             }
             if e.st.active() {
-                any = true;
+                // A glow that isn't changing stays as it is without redrawing it.
+                any |= !e.st.effects.is_empty() || !e.st.flashes.is_empty() || e.st.prox != e.st.prox_drawn;
+                e.st.prox_drawn = e.st.prox;
             } else if e.visible {
                 e.visible = false;
                 e.idle_since = Some(Instant::now());
@@ -1223,7 +1227,7 @@ impl Animator {
 
     /// A crossing at `at` (desktop physical pixels) on `side` of `display`.
     /// `leaving` = the cursor is leaving this screen (exit variant); otherwise it is
-    /// arriving (full effect). `speed` is the pointer speed in px/s.
+    /// arriving (full effect). `speed` is the pointer speed in points/s.
     pub fn cross(&self, look: Look, at: Point, display: Rect, side: Side, leaving: bool, speed: f64) {
         let inner = &self.inner;
         inner.place(side, display);
@@ -1237,8 +1241,8 @@ impl Animator {
                 edge_x,
                 y,
                 inward,
-                // The model is in points; so is its speed.
-                speed: speed / e.scale,
+                // Points per second, like the model.
+                speed,
                 is_exit: leaving,
                 intensity: look.intensity,
                 rgb: look.rgb,

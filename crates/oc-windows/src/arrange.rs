@@ -31,6 +31,7 @@ pub struct Tile {
     /// "iPhone", "Android tablet", …
     pub kind: String,
     pub shape: Shape,
+    pub color: u32,
     /// The user's symbol or emoji for this device, drawn above its name.
     pub symbol: Option<String>,
     pub landscape: bool,
@@ -48,32 +49,43 @@ pub struct Tile {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Page {
+    /// Every device, where it sits, and its settings: one place for all of it.
     #[default]
     Arrange,
-    Devices,
-    Feedback,
+    Effects,
     Shortcuts,
-    General,
+    Settings,
+    Help,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [Page::Arrange, Page::Devices, Page::Feedback, Page::Shortcuts, Page::General];
+    pub const ALL: [Page; 5] = [Page::Arrange, Page::Effects, Page::Shortcuts, Page::Settings, Page::Help];
     pub fn title(self) -> &'static str {
         match self {
             Page::Arrange => "Arrange",
-            Page::Devices => "Devices",
-            Page::Feedback => "Feedback",
+            Page::Effects => "Effects",
             Page::Shortcuts => "Shortcuts",
-            Page::General => "General",
+            Page::Settings => "Settings",
+            Page::Help => "Help",
+        }
+    }
+    /// For a narrow window.
+    pub fn short_subtitle(self) -> &'static str {
+        match self {
+            Page::Arrange => "Drag each device to where it sits.",
+            Page::Effects => "What you see and hear.",
+            Page::Shortcuts => "Keys and gestures.",
+            Page::Settings => "How oneCursor behaves.",
+            Page::Help => "Answers, and your privacy.",
         }
     }
     pub fn subtitle(self) -> &'static str {
         match self {
-            Page::Arrange => "Put each device where it really sits. The pointer crosses where they touch.",
-            Page::Devices => "Everything paired with this PC.",
-            Page::Feedback => "What you see and hear as you move between devices.",
-            Page::Shortcuts => "Move between screens without an edge.",
-            Page::General => "Startup, resource use and troubleshooting.",
+            Page::Arrange => "Drag each device to where it really sits. The pointer crosses where they touch.",
+            Page::Effects => "What you see and hear as you move between devices.",
+            Page::Shortcuts => "Keys and touchpad gestures.",
+            Page::Settings => "How oneCursor starts, looks and behaves.",
+            Page::Help => "How it works, what to do when something doesn't, and your privacy.",
         }
     }
 }
@@ -81,13 +93,15 @@ impl Page {
 /// The live readout at the bottom of the sidebar.
 #[derive(Clone, Debug, Default)]
 pub struct Meter {
-    pub bluetooth: bool,
+    /// Bluetooth's state in a few words, and whether it is fine.
+    pub state: String,
+    pub good: bool,
     pub paused: bool,
     pub connected: usize,
     /// Devices added, connected or not.
     pub total: usize,
-    pub memory: String,
-    pub cpu: String,
+    /// Reported when the card is pressed (pause or resume).
+    pub tag: u32,
 }
 
 /// Everything the window shows, rebuilt by the app after every change.
@@ -121,7 +135,7 @@ pub enum Event {
     Closed,
 }
 
-/// Colour of the n-th device (0-based), as drawn on the canvas.
-pub fn device_color(n: usize) -> u32 {
-    crate::paint::DEVICE_COLORS[n % crate::paint::DEVICE_COLORS.len()]
+/// A device's colour, by its number (from 1): the same however many come and go.
+pub fn device_color(id: u32) -> u32 {
+    crate::paint::DEVICE_COLORS[(id.max(1) - 1) as usize % crate::paint::DEVICE_COLORS.len()]
 }

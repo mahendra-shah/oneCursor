@@ -6,6 +6,7 @@ pub enum Guess {
     Ipad,
     Android,
     AndroidTablet,
+    Tv,
     /// Windows' default names ("LAPTOP-8F2K1", "DESKTOP-…"), MacBooks, Chromebooks.
     Computer,
     Unknown,
@@ -17,6 +18,14 @@ pub fn guess(name: &str) -> Guess {
         Guess::Iphone
     } else if n.contains("ipad") {
         Guess::Ipad
+    } else if n.contains("chromecast")
+        || n.contains("google tv")
+        || n.contains("shield")
+        || n.contains("fire tv")
+        || n.contains("bravia")
+        || n.split(|c: char| !c.is_alphanumeric()).any(|w| w == "tv")
+    {
+        Guess::Tv
     } else if ["galaxy tab", "pixel tablet", "redmi pad", "xiaomi pad", "oneplus pad", "lenovo tab"].iter().any(|w| n.contains(w)) {
         Guess::AndroidTablet
     } else if [
@@ -51,5 +60,8 @@ mod tests {
         assert_eq!(guess("Priya's MacBook Air"), Guess::Computer);
         assert_eq!(guess("LAPTOP-8F2K1QX"), Guess::Computer);
         assert_eq!(guess("Living Room Display"), Guess::Unknown);
+        assert_eq!(guess("Living Room TV"), Guess::Tv);
+        assert_eq!(guess("[TV] Samsung 7 Series"), Guess::Tv);
+        assert_eq!(guess("Chromecast"), Guess::Tv);
     }
 }

@@ -10,7 +10,10 @@ oc-hid.workspace = true
 oc-engine.workspace = true
 windows-future = "0.2.1"
 windows-numerics = "0.2.0"
+windows-core = "0.61.2"
 windows = { version = "0.61.3", features = [
+    "ApplicationModel",
+    "ApplicationModel_Activation",
     "Devices_Bluetooth",
     "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Radios",
@@ -28,6 +31,8 @@ windows = { version = "0.61.3", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_Storage_Xps",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
@@ -40,6 +45,10 @@ windows = { version = "0.61.3", features = [
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_System_WinRT",
+    "Devices_Enumeration",
+    "Win32_UI_Accessibility",
+    "Win32_System_Com",
+    "Win32_System_Variant",
     "Win32_UI_HiDpi",
     "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",

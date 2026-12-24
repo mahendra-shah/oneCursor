@@ -12,6 +12,8 @@ pub mod canvas;
 pub mod capture;
 pub mod cursor;
 pub mod display;
+#[cfg(debug_assertions)]
+pub mod drive;
 pub mod feedback;
 pub mod fx;
 pub mod gfx;
@@ -24,4 +26,5 @@ pub mod snapshot;
 pub mod system;
 pub mod touchpad;
 pub mod tray;
+mod uia;
 pub mod window;

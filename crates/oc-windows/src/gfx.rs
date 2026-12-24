@@ -51,6 +51,32 @@ impl R {
     }
 }
 
+/// The smallest window the pages are laid out for, in drawing units.
+pub const MIN_W: f32 = 780.0;
+pub const MIN_H: f32 = 520.0;
+
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// Make everything in the window larger (1.0 = normal): the user's text size.
+pub fn set_zoom(z: f32) {
+    ZOOM.store((z.clamp(1.0, 2.5) * 100.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn zoom() -> f32 {
+    ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0
+}
+
+/// The app's name as people see it. Builds for a store where "oneCursor" is taken set
+/// `ONECURSOR_APP_NAME`; every text shown passes through [`brand`].
+pub const APP_NAME: &str = match option_env!("ONECURSOR_APP_NAME") {
+    Some(n) => n,
+    None => "oneCursor",
+};
+
+pub fn brand(s: &str) -> std::borrow::Cow<'_, str> {
+    if APP_NAME == "oneCursor" || !s.contains("oneCursor") { s.into() } else { s.replace("oneCursor", APP_NAME).into() }
+}
+
 /// Font styles used by the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Face {
@@ -99,6 +125,7 @@ fn wide(s: &str) -> Vec<u16> {
 struct Shared {
     d2d: ID2D1Factory,
     dw: IDWriteFactory,
+    sans_family: HSTRING,
     mono_family: HSTRING,
     formats: RefCell<HashMap<(Face, u32, u16), IDWriteTextFormat>>,
     /// Measured widths (pages measure the same words over and over while wrapping).
@@ -115,17 +142,20 @@ fn shared() -> windows::core::Result<std::rc::Rc<Shared>> {
     }
     let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
     let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-    // Cascadia Mono ships with Windows 11; Consolas everywhere else.
-    let mono_family = unsafe {
+    // Windows 11 has the newer families; Windows 10 the older ones (a family that is
+    // missing would silently become some unrelated font).
+    let pick = |families: [&str; 2]| unsafe {
         let mut col = None;
-        dw.GetSystemFontCollection(&mut col, false)?;
+        let _ = dw.GetSystemFontCollection(&mut col, false);
         let (mut idx, mut found) = (0u32, windows::core::BOOL(0));
         if let Some(c) = col {
-            let _ = c.FindFamilyName(w!("Cascadia Mono"), &mut idx, &mut found);
+            let _ = c.FindFamilyName(&HSTRING::from(families[0]), &mut idx, &mut found);
         }
-        if found.as_bool() { HSTRING::from("Cascadia Mono") } else { HSTRING::from("Consolas") }
+        HSTRING::from(families[if found.as_bool() { 0 } else { 1 }])
     };
-    let s = std::rc::Rc::new(Shared { d2d, dw, mono_family, formats: RefCell::new(HashMap::new()), widths: RefCell::new(HashMap::new()) });
+    let sans_family = pick(["Segoe UI Variable Text", "Segoe UI"]);
+    let mono_family = pick(["Cascadia Mono", "Consolas"]);
+    let s = std::rc::Rc::new(Shared { d2d, dw, sans_family, mono_family, formats: RefCell::new(HashMap::new()), widths: RefCell::new(HashMap::new()) });
     SHARED.with(|c| *c.borrow_mut() = Some(s.clone()));
     Ok(s)
 }
@@ -137,7 +167,7 @@ impl Shared {
             return Ok(t.clone());
         }
         let family = match f.face {
-            Face::Sans => HSTRING::from("Segoe UI Variable Text"),
+            Face::Sans => self.sans_family.clone(),
             Face::Mono => self.mono_family.clone(),
         };
         let t = unsafe {
@@ -166,11 +196,51 @@ pub struct Gfx {
     brush: Option<ID2D1SolidColorBrush>,
     dash: Option<ID2D1StrokeStyle>,
     pub scale: f32,
+    /// Text drawn in this picture, for screen readers (`None`: nobody is listening).
+    said: RefCell<Option<Vec<Said>>>,
+    quiet: std::cell::Cell<bool>,
+}
+
+struct Said {
+    r: R,
+    text: String,
+    x: f32,
+    size: f32,
 }
 
 impl Gfx {
     pub fn new(hwnd: HWND) -> windows::core::Result<Self> {
-        Ok(Gfx { hwnd, shared: shared()?, rt: None, brush: None, dash: None, scale: 1.0 })
+        Ok(Gfx { hwnd, shared: shared()?, rt: None, brush: None, dash: None, scale: 1.0, said: RefCell::new(None), quiet: std::cell::Cell::new(false) })
+    }
+
+    /// Start a fresh list of the words drawn (or keep none).
+    pub fn listen(&self, on: bool) {
+        *self.said.borrow_mut() = on.then(Vec::new);
+    }
+
+    /// Words drawn from here on are decoration.
+    pub fn quiet(&self, on: bool) {
+        self.quiet.set(on);
+    }
+
+    /// The words drawn, lines of one paragraph joined.
+    pub fn said(&self) -> Vec<(R, String)> {
+        self.said.borrow().as_ref().map(|v| v.iter().map(|s| (s.r, s.text.clone())).collect()).unwrap_or_default()
+    }
+
+    fn say(&self, s: &str, x: f32, y: f32, f: Font, max_w: f32) {
+        if self.quiet.get() {
+            return;
+        }
+        if let Some(v) = self.said.borrow_mut().as_mut() {
+            let h = f.size * 1.45;
+            if let Some(l) = v.last_mut().filter(|l| l.x == x && l.size == f.size && (0.0..h * 0.5).contains(&(y - l.r.b()))) {
+                l.text = format!("{} {}", l.text, brand(s));
+                l.r.h = y + h - l.r.y;
+                return;
+            }
+            v.push(Said { r: R::new(x, y, max_w, h), text: brand(s).into_owned(), x, size: f.size });
+        }
     }
 
     fn pixel_size(&self) -> D2D_SIZE_U {
@@ -187,11 +257,20 @@ impl Gfx {
         (p.width as f32 / self.scale, p.height as f32 / self.scale)
     }
 
+    /// Pixels per drawing unit: the display's scale times the user's text size, as far
+    /// as the window has room for it.
+    fn measure(&mut self) {
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0;
+        let p = self.pixel_size();
+        let room = (p.width as f32 / MIN_W).min(p.height as f32 / MIN_H).max(dpi);
+        self.scale = (dpi * zoom()).min(room);
+    }
+
     fn ensure(&mut self) -> windows::core::Result<()> {
-        self.scale = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0;
+        self.measure();
         if self.rt.is_none() {
             let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: if std::env::var_os("ONECURSOR_GPU").is_some() { D2D1_RENDER_TARGET_TYPE_DEFAULT } else { D2D1_RENDER_TARGET_TYPE_SOFTWARE },
+                r#type: if crate::system::dev_env("ONECURSOR_GPU").is_some() { D2D1_RENDER_TARGET_TYPE_DEFAULT } else { D2D1_RENDER_TARGET_TYPE_SOFTWARE },
                 pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                 ..Default::default()
             };
@@ -213,6 +292,7 @@ impl Gfx {
 
     /// The window changed size.
     pub fn resize(&mut self) {
+        self.measure();
         let s = self.pixel_size();
         if let Some(rt) = &self.rt {
             unsafe {
@@ -242,17 +322,29 @@ impl Gfx {
         }
     }
 
-    pub fn end(&mut self) {
+    /// False: the picture was lost (driver update, sleep); paint again.
+    pub fn end(&mut self) -> bool {
         if let Some(rt) = &self.rt {
             let r = unsafe { rt.EndDraw(None, None) };
             if r.is_err() {
-                // Device lost (driver update, sleep): rebuild on the next paint.
                 self.release();
+                return false;
             }
         }
+        true
     }
 
+    /// The brush in theme colour `c`, for a filled shape.
     fn b(&self, c: u32, a: f32) -> Option<(&ID2D1HwndRenderTarget, &ID2D1SolidColorBrush)> {
+        self.brush_in(crate::paint::themed(c, false, a), a)
+    }
+
+    /// The same for text, lines and outlines.
+    fn ink(&self, c: u32, a: f32) -> Option<(&ID2D1HwndRenderTarget, &ID2D1SolidColorBrush)> {
+        self.brush_in(crate::paint::themed(c, true, a), a)
+    }
+
+    fn brush_in(&self, c: u32, a: f32) -> Option<(&ID2D1HwndRenderTarget, &ID2D1SolidColorBrush)> {
         let (rt, b) = (self.rt.as_ref()?, self.brush.as_ref()?);
         unsafe { b.SetColor(&color(c, a)) };
         Some((rt, b))
@@ -260,7 +352,7 @@ impl Gfx {
 
     pub fn clear(&self, c: u32) {
         if let Some(rt) = &self.rt {
-            unsafe { rt.Clear(Some(&color(c, 1.0))) };
+            unsafe { rt.Clear(Some(&color(crate::paint::themed(c, false, 1.0), 1.0))) };
         }
     }
 
@@ -278,7 +370,7 @@ impl Gfx {
     }
 
     pub fn round_stroke(&self, r: R, rad: f32, c: u32, a: f32, w: f32) {
-        if let Some((rt, b)) = self.b(c, a) {
+        if let Some((rt, b)) = self.ink(c, a) {
             let half = w / 2.0;
             let rr = D2D1_ROUNDED_RECT { rect: r.inset(half, half).d2d(), radiusX: rad, radiusY: rad };
             unsafe { rt.DrawRoundedRectangle(&rr, b, w, None) };
@@ -286,7 +378,7 @@ impl Gfx {
     }
 
     pub fn round_dashed(&self, r: R, rad: f32, c: u32, a: f32, w: f32) {
-        if let Some((rt, b)) = self.b(c, a) {
+        if let Some((rt, b)) = self.ink(c, a) {
             let half = w / 2.0;
             let rr = D2D1_ROUNDED_RECT { rect: r.inset(half, half).d2d(), radiusX: rad, radiusY: rad };
             unsafe { rt.DrawRoundedRectangle(&rr, b, w, self.dash.as_ref()) };
@@ -294,13 +386,13 @@ impl Gfx {
     }
 
     pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: u32, a: f32, w: f32) {
-        if let Some((rt, b)) = self.b(c, a) {
+        if let Some((rt, b)) = self.ink(c, a) {
             unsafe { rt.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, b, w, None) };
         }
     }
 
     pub fn dashed_line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: u32, a: f32, w: f32) {
-        if let Some((rt, b)) = self.b(c, a) {
+        if let Some((rt, b)) = self.ink(c, a) {
             unsafe { rt.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, b, w, self.dash.as_ref()) };
         }
     }
@@ -313,7 +405,7 @@ impl Gfx {
     }
 
     pub fn circle_stroke(&self, cx: f32, cy: f32, rad: f32, c: u32, a: f32, w: f32) {
-        if let Some((rt, b)) = self.b(c, a) {
+        if let Some((rt, b)) = self.ink(c, a) {
             let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rad, radiusY: rad };
             unsafe { rt.DrawEllipse(&e, b, w, None) };
         }
@@ -340,7 +432,7 @@ impl Gfx {
             unsafe { rt.FillGeometry(&g, b, None) };
         }
         if let Some((c, a, w)) = stroke
-            && let Some((_, b)) = self.b(c, a)
+            && let Some((_, b)) = self.ink(c, a)
         {
             unsafe { rt.DrawGeometry(&g, b, w, None) };
         }
@@ -360,7 +452,7 @@ impl Gfx {
 
     fn layout(&self, s: &str, f: Font, max_w: f32) -> Option<IDWriteTextLayout> {
         let fmt = self.shared.format(f).ok()?;
-        let t = wide(s);
+        let t = wide(&brand(s));
         unsafe { self.shared.dw.CreateTextLayout(&t, &fmt, max_w.max(1.0), 10_000.0).ok() }
     }
 
@@ -393,6 +485,7 @@ impl Gfx {
         if s.is_empty() || max_w <= 1.0 {
             return 0.0;
         }
+        self.say(s, x, y, f, max_w);
         let Some(l) = self.layout(s, f, max_w) else { return 0.0 };
         unsafe {
             let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -408,7 +501,7 @@ impl Gfx {
             });
         }
         let wdt = metrics(&l).map_or(0.0, |m| m.width);
-        if let Some((rt, b)) = self.b(c, a) {
+        if let Some((rt, b)) = self.ink(c, a) {
             unsafe { rt.DrawTextLayout(Vector2 { X: x, Y: y }, &l, b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP) };
         }
         wdt
@@ -416,6 +509,7 @@ impl Gfx {
 
     /// Wrap `s` to `w`; returns the lines (paragraphs split on '\n').
     pub fn wrap(&self, s: &str, f: Font, w: f32) -> Vec<String> {
+        let s = &*brand(s);
         let mut lines = Vec::new();
         for para in s.split('\n') {
             let mut cur = String::new();

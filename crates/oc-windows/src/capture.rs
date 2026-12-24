@@ -34,6 +34,9 @@ pub enum Raw {
     Wheel { v: f64, h: f64 },
     Key { usage: u8, down: bool, repeat: bool },
     Consumer { usage: u16, down: bool },
+    /// A character from the touch keyboard, voice typing or a text expander (no key
+    /// position belongs to it). Return whether to keep it from this PC.
+    Char(char),
     /// A key with no HID usage (or AltGr's fake Ctrl). Return whether to keep it
     /// from this PC; its release is treated the same way automatically.
     Other { down: bool, vk: u32, scan: u32, extended: bool },
@@ -70,6 +73,8 @@ struct State {
     suspect: [bool; 256],
     /// Per virtual key: how the press of a key without usage was handled (1 pass, 2 swallow).
     other: [u8; 256],
+    /// Held keys whose press was kept from this PC: Windows never shows them as down.
+    swallowed: [bool; 256],
 }
 
 thread_local! {
@@ -79,7 +84,7 @@ thread_local! {
 
 /// Install both hooks on this thread. Replaces any handler installed before.
 pub fn install(handler: impl FnMut(Raw) -> bool + 'static) -> windows::core::Result<()> {
-    STATE.with(|s| *s.borrow_mut() = Some(State { handler: Box::new(handler), held: [false; 256], held_vk: [0; 256], suspect: [false; 256], other: [0; 256] }));
+    STATE.with(|s| *s.borrow_mut() = Some(State { handler: Box::new(handler), held: [false; 256], held_vk: [0; 256], suspect: [false; 256], other: [0; 256], swallowed: [false; 256] }));
     hook()
 }
 
@@ -103,7 +108,7 @@ fn hook() -> windows::core::Result<()> {
 /// Install the hooks again, ahead of any installed since (remote-desktop clients
 /// re-hook when they get focus), and in case Windows dropped ours after a timeout.
 pub fn rearm() -> windows::core::Result<()> {
-    if HOOKS.with(|h| h.borrow().is_some()) { hook() } else { Ok(()) }
+    if STATE.with(|s| s.try_borrow().map_or(true, |s| s.is_some())) { hook() } else { Ok(()) }
 }
 
 pub fn unhook() {
@@ -144,7 +149,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         {
             v.push(n);
         }
-        if d.dwExtraInfo != OUR_INPUT {
+        // A finger or pen on this PC's own screen points at a place, not a direction:
+        // it always works this PC (Windows marks what it makes of them this way).
+        let touch_or_pen = d.dwExtraInfo & 0xFFFF_FF00 == 0xFF51_5700;
+        if d.dwExtraInfo != OUR_INPUT && !touch_or_pen {
             let hi = (d.mouseData >> 16) as u16;
             let raw = match wparam.0 as u32 {
                 WM_MOUSEMOVE => Some(Raw::Move { pt: Point::new(d.pt.x as f64, d.pt.y as f64), from: cursor_now() }),
@@ -190,8 +198,23 @@ fn on_key(s: &mut State, d: &KBDLLHOOKSTRUCT, down: bool) -> bool {
     if let Some(usage) = vk_to_consumer(vk) {
         return (s.handler)(Raw::Consumer { usage, down });
     }
-    let extended = d.flags.0 & LLKHF_EXTENDED.0 != 0;
+    let mut extended = d.flags.0 & LLKHF_EXTENDED.0 != 0;
     let fake_ctrl = d.scanCode & 0x200 != 0;
+    let mut scan = d.scanCode;
+    // VK_PACKET: a character, carried in the scan code field.
+    if vk == 0xE7 {
+        return match char::from_u32(d.scanCode & 0xFFFF).filter(|_| down) {
+            Some(c) => (s.handler)(Raw::Char(c)),
+            None => REMOTE.load(std::sync::atomic::Ordering::Relaxed),
+        };
+    }
+    // Macro and mouse-button software often sends only the virtual key.
+    if scan == 0 {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
+        let sc = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
+        scan = sc & 0xFF;
+        extended = sc & 0xFF00 == 0xE000;
+    }
     // Num Lock and Pause share scan code 0x45, and the hook's extended flag is not
     // reliable for Right Shift: modifiers and these two go by virtual key.
     let usage = match vk {
@@ -206,16 +229,28 @@ fn on_key(s: &mut State, d: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         0xA5 => Some(0xE6), // Right Alt (AltGr)
         0x5B => Some(0xE3), // Left Windows
         0x5C => Some(0xE7), // Right Windows
-        _ => scan_code_to_usage(d.scanCode, extended),
+        _ => scan_code_to_usage(scan, extended),
     };
     match usage {
+        // Japanese Zenkaku/Hankaku, Eisu and Katakana keys report a press but never a
+        // release: a tap, or the device would repeat them for ever.
+        Some(usage) if (0xF0..=0xF6).contains(&vk) => {
+            if !down {
+                return REMOTE.load(std::sync::atomic::Ordering::Relaxed);
+            }
+            let r = (s.handler)(Raw::Key { usage, down: true, repeat: false });
+            (s.handler)(Raw::Key { usage, down: false, repeat: false });
+            r
+        }
         Some(usage) => {
             let i = usage as usize;
             let repeat = down && s.held[i];
             s.held[i] = down;
             s.held_vk[i] = vk as u8;
             s.suspect[i] = false;
-            (s.handler)(Raw::Key { usage, down, repeat })
+            let kept = (s.handler)(Raw::Key { usage, down, repeat });
+            s.swallowed[i] = down && kept;
+            kept
         }
         None => {
             let slot = &mut s.other[(vk & 0xFF) as usize];
@@ -248,7 +283,7 @@ pub fn stale_keys() -> Vec<u8> {
         let Some(st) = g.as_mut() else { return Vec::new() };
         let mut out = Vec::new();
         for u in 0..256 {
-            if !st.held[u] || st.held_vk[u] == 0 {
+            if !st.held[u] || st.held_vk[u] == 0 || st.swallowed[u] {
                 st.suspect[u] = false;
                 continue;
             }
@@ -267,14 +302,17 @@ pub fn stale_keys() -> Vec<u8> {
     })
 }
 
-/// Forget every held key (after a secure screen took the keyboard).
-pub fn forget_held() {
+/// Forget every held key (after a secure screen took the keyboard) and return them,
+/// so the caller can release them too.
+pub fn forget_held() -> Vec<u8> {
     STATE.with(|s| {
-        if let Ok(mut g) = s.try_borrow_mut()
-            && let Some(st) = g.as_mut()
-        {
-            st.held = [false; 256];
-            st.suspect = [false; 256];
-        }
-    });
+        let Ok(mut g) = s.try_borrow_mut() else { return Vec::new() };
+        let Some(st) = g.as_mut() else { return Vec::new() };
+        let held = (0..256usize).filter(|u| st.held[*u]).map(|u| u as u8).collect();
+        st.held = [false; 256];
+        st.suspect = [false; 256];
+        st.swallowed = [false; 256];
+        st.other = [0; 256];
+        held
+    })
 }

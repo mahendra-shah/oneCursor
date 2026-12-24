@@ -428,7 +428,9 @@ impl Canvas {
         let c = (w.0 - self.drag.as_ref().unwrap().grab.0 + self.drag.as_ref().unwrap().size.0 / 2.0, w.1 - self.drag.as_ref().unwrap().grab.1 + self.drag.as_ref().unwrap().size.1 / 2.0);
         let cand = snap(self.desk(), &others, &placed, id, c, width, self.gap(), self.k());
         if let Some(d) = self.drag.as_mut() {
-            d.cand = cand;
+            // Outside the canvas there is nowhere to drop it: letting go there leaves it
+            // where it was.
+            d.cand = cand.filter(|_| stage.contains(x, y));
         }
         true
     }
@@ -448,6 +450,13 @@ impl Canvas {
             }
             None => Outcome::None,
         }
+    }
+
+    /// Give up a drag: the device goes back to where it was.
+    pub fn cancel(&mut self) -> bool {
+        self.press = None;
+        self.frozen = None;
+        self.drag.take().is_some()
     }
 
     pub fn leave(&mut self) -> bool {
@@ -494,8 +503,7 @@ impl Canvas {
         } else {
             false
         };
-        let index = |id: u32| self.tiles.iter().position(|t| t.id == id).unwrap_or(0);
-        let color = |id: u32| DEVICE_COLORS[index(id) % DEVICE_COLORS.len()];
+        let color = |id: u32| self.tiles.iter().find(|t| t.id == id).map_or(MUTED, |t| t.color);
         let dragging = self.drag.as_ref().map(|d| d.id);
         let moving = |id: u32| dragging.is_some_and(|g| g == id || descends(&self.tiles, id, g));
 
@@ -559,7 +567,7 @@ impl Canvas {
         }
         if self.tiles.is_empty() {
             let r = xf.rect(desk);
-            g.text_aligned("No devices yet. Pair one from its Bluetooth settings.", stage.x + 20.0, r.b() + 26.0, sans(13.0, 400), MUTED, 1.0, stage.w - 40.0, Align::Center);
+            g.text_aligned("No devices yet. Choose “Add a device” to start.", stage.x + 20.0, r.b() + 26.0, sans(13.0, 400), MUTED, 1.0, stage.w - 40.0, Align::Center);
         }
         g.unclip();
         self.status(g, status);
@@ -577,7 +585,7 @@ impl Canvas {
         let hovered = self.hovered_id(self.hover).and_then(|id| self.tiles.iter().find(|t| t.id == id));
         let line: Option<(String, u32, bool)> = if let Some(d) = &self.drag {
             Some(match &d.cand {
-                None => ("No spot here".to_string(), MUTED, true),
+                None => ("Let go here to leave it where it was".to_string(), MUTED, true),
                 Some(c) => (
                     format!("Drop: {}  ·  shake for {}", place_words(&self.tiles, c.parent, c.side, c.span), if d.width > 0.9 { "half an edge" } else { "the whole edge" }),
                     AMBER,
@@ -600,7 +608,7 @@ impl Canvas {
             x += g.text(&value.to_string(), x, ty, sb, TEXT, 1.0, 400.0) + 4.0;
             x += g.text(label, x, ty, sf, MUTED, 1.0, 400.0) + 14.0;
         }
-        let hint = "Drop a device beside another to chain them · shake while dragging for half an edge";
+        let hint = "Drag to move · drop beside another device to go through it · shake for half an edge";
         let hw = g.text_w(hint, sf);
         if r.r() - x - 12.0 >= hw {
             g.text(hint, r.r() - hw - 12.0, ty, sf, MUTED, 1.0, hw + 2.0);
@@ -802,6 +810,7 @@ mod tests {
             name: format!("D{id}"),
             kind: "iPhone".into(),
             shape: Shape::Phone,
+            color: 0x4fc3b4,
             symbol: None,
             landscape: false,
             edge,

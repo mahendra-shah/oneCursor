@@ -1,29 +1,46 @@
 //! The oneCursor window, app side: builds the window's `Model` from settings and
-//! live state, and handles its `Event`s. Ported from the Mac app (`mod mac` in
-//! main.rs: `window_model`, `inspector_blocks`, `devices_blocks`, …).
+//! live state, and handles its `Event`s.
+//!
+//! One place for each thing: Arrange has every device with its settings; Effects,
+//! Shortcuts, Settings and Help have the rest. What is wrong with Bluetooth is decided
+//! once ([`App::health`]) and said the same way everywhere.
 //!
 //! Builders run on the core thread, sometimes from inside an input hook callback
 //! (a crossing updates the window): nothing here may block.
 
+use super::store::{SIZES_PCT, ThemeChoice};
 use super::{
-    A_ACCENT, A_ADD_DONE, A_ADD_KIND, A_ARRANGE_DEV, A_ATTACH, A_CARD_PREVIEW, A_CONNECT_CARDS, A_CONNECT_SOUND, A_CONTROL, A_DEV_COLOUR, A_DOCTOR,
-    A_EDGE, A_EMOJI, A_FORGET, A_GLOW, A_KIND, A_LANDSCAPE, A_LAYOUT, A_LAYOUT_DELETE, A_LAYOUT_NEW, A_LAYOUT_RENAME, A_LAYOUT_USE, A_LOG,
-    A_LOGIN, A_NAME, A_OPEN_BT, A_PAIR, A_PAUSE, A_PREVIEW, A_QUIT, A_REFRESH_BT, A_SCROLL, A_SELECT, A_SHOW_DEV, A_SHOW_OFFLINE, A_SHOWWIN,
-    A_SIZE, A_SOUND, A_SPAN, A_SPEED, A_STYLE, A_SYMBOL, A_SYMBOL_PICK, A_TV, App, EDGES, SIZES, SPEEDS, ToUi, tag, untag,
+    A_ACCENT, A_ADD_DONE, A_ADD_KIND, A_ATTACH, A_CONNECT_SOUND, A_CONTROL, A_DEV_COLOUR, A_DOCTOR, A_EDGE, A_EMOJI, A_FORGET, A_GAMES, A_GLOW, A_KEYBOARD,
+    A_KEYS, A_KIND, A_LANDSCAPE, A_LAYOUT, A_LAYOUT_DELETE, A_LAYOUT_NEW, A_LAYOUT_RENAME, A_LAYOUT_USE, A_LICENCES, A_LOG, A_LOGIN, A_NAME, A_OPEN_BT, A_PAIR,
+    A_PAUSE, A_PREVIEW, A_PRIVACY, A_QUIT, A_REFRESH_BT, A_REPORT, A_SAME, A_SCROLL, A_SELECT, A_SHOW_DEV, A_SHOW_OFFLINE, A_SHOWWIN, A_SIZE, A_SOUND,
+    A_SPAN, A_SPEED, A_STYLE, A_SYMBOL, A_SYMBOL_PICK, A_SYMBOLS, A_TEXT_SIZE, A_THEME, A_TOUCH_DONE, A_TOUCHPAD_SETTINGS, A_TV, A_USE_EDGE, A_WEBSITE,
+    A_WELCOME, App, EDGES, SIZES, SPEEDS, ToUi, layout_of, tag, untag,
 };
-use oc_config::{Accent, Animation, Device, DeviceKind, Edge, SPANS, TvControl};
+use oc_config::{Accent, Animation, Device, DeviceKind, Edge, SPANS, Settings, TvControl};
 use oc_engine::TargetId;
+use oc_hid::descriptor::Topology;
 use oc_windows::arrange::{Event, Meter, Model, Page, Shape, Tile, device_color};
-use oc_windows::peripheral::AdapterInfo;
+use oc_windows::peripheral::{AdapterInfo, Air};
 use oc_windows::sheet::{Block, Ctl, Field, Look, Tone};
 use oc_windows::system;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The kinds "Add a device" has steps for.
-const ADD_KINDS: [&str; 4] = ["iPhone or iPad", "Android phone or tablet", "Windows PC or Mac", "Something else"];
+/// What "Add a device" has steps for: the name, a line about it, and what it becomes
+/// when its Bluetooth name doesn't say.
+pub const ADD_KINDS: [(&str, &str, Option<DeviceKind>); 5] = [
+    ("iPhone or iPad", "iOS or iPadOS 14 and later", Some(DeviceKind::Iphone)),
+    ("Android phone or tablet", "Samsung, Pixel, Xiaomi and others", Some(DeviceKind::Android)),
+    ("Another computer", "Windows PC, Mac or Chromebook", Some(DeviceKind::Computer)),
+    ("TV or streaming box", "Android TV, Google TV", Some(DeviceKind::AndroidTv)),
+    ("Something else", "Anything that takes a Bluetooth keyboard and mouse", None),
+];
 /// Symbols offered with one click; any other can be typed or picked in the emoji panel.
 const SYMBOL_PICKS: [&str; 17] = ["💼", "🏠", "💻", "🖥️", "📱", "📲", "⌨️", "🎮", "📺", "🎧", "🎨", "🎬", "📚", "🧪", "🚀", "❤️", "⭐"];
+const LAYOUT_NAMES: [&str; 5] = ["Home desk", "Office", "Travel", "Studio", "Couch"];
+
+/// Third-party software in this program and its terms.
+const LICENCES: &str = include_str!("../../../../../packaging/windows/licences.txt");
 
 /// The last symbol in `s`: the emoji panel types each pick after the last one, and
 /// the newest pick is the one meant. Joiners, variation selectors, skin tones and
@@ -54,15 +71,6 @@ fn last_symbol(s: &str) -> String {
     cs[start..].iter().collect()
 }
 
-fn ago(ms: f64) -> String {
-    let s = (ms / 1000.0).max(0.0) as u64;
-    match s {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", s / 60),
-        _ => format!("{} h ago", s / 3600),
-    }
-}
-
 /// This PC's name as devices list it once paired (Windows advertises under it).
 fn pc_name() -> String {
     std::env::var("COMPUTERNAME").ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "this PC".into())
@@ -72,15 +80,84 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// Measured resource use, shown on the General page and in the sidebar meter.
+/// "iPhone", "Android 2": a name the app gave, not the user.
+pub fn is_default_name(name: &str) -> bool {
+    ["iPhone", "iPad", "Android", "Android tablet", "TV", "Computer", "Device"]
+        .iter()
+        .any(|k| name.strip_prefix(k).is_some_and(|r| r.is_empty() || (r.starts_with(' ') && r[1..].parse::<u32>().is_ok())))
+}
+
+fn overlap(a: [f64; 2], b: [f64; 2]) -> bool {
+    a[0] < b[1] - 1e-6 && b[0] < a[1] - 1e-6
+}
+
+/// Where device `id` can sit without lying on another: a free edge of this PC, else a
+/// free part of one, else the far side of a device that is there already.
+pub fn free_spot(s: &Settings, id: TargetId) -> (Option<TargetId>, Edge, [f64; 2]) {
+    let free = |parent: Option<TargetId>, edge: Edge, span: [f64; 2]| !s.devices.iter().any(|d| d.id != id && d.parent == parent && d.edge == edge && overlap(d.span, span));
+    let whole = [0.0, 1.0];
+    for e in EDGES {
+        if free(None, e, whole) {
+            return (None, e, whole);
+        }
+    }
+    for e in EDGES {
+        if let Some(sp) = SPANS.iter().skip(1).find(|sp| free(None, e, **sp)) {
+            return (None, e, *sp);
+        }
+    }
+    for p in s.attach_candidates(id) {
+        if let Some(e) = s.by_id(p).map(|d| d.edge).filter(|e| free(Some(p), *e, whole)) {
+            return (Some(p), e, whole);
+        }
+    }
+    (None, Edge::Right, whole)
+}
+
+/// Take a device away. What sat beside it moves up into its place; nothing ends up on
+/// top of something else.
+pub fn remove_device(s: &mut Settings, id: TargetId) {
+    let Some(place) = s.by_id(id).map(|d| (d.parent, d.edge, d.span)) else { return };
+    let children: Vec<TargetId> = s.devices.iter().filter(|d| d.parent == Some(id)).map(|d| d.id).collect();
+    s.forget(id);
+    for (i, c) in children.into_iter().enumerate() {
+        let spot = if i == 0 { place } else { free_spot(s, c) };
+        if let Some(d) = s.by_id_mut(c) {
+            (d.parent, d.edge, d.span) = spot;
+        }
+    }
+}
+
+/// `new` turned out to be `old`, paired again under another address: the old entry (its
+/// name, place and settings) lives on with the new link.
+pub fn join_devices(s: &mut Settings, new: TargetId, old: TargetId) -> bool {
+    let (Some(n), Some(o)) = (s.by_id(new).cloned(), s.by_id(old).cloned()) else { return false };
+    remove_device(s, new);
+    for p in s.layouts.iter_mut().flat_map(|l| l.places.iter_mut()) {
+        if p.beside.as_deref() == Some(&o.peer) {
+            p.beside = Some(n.peer.clone());
+        }
+    }
+    for l in s.layouts.iter_mut() {
+        l.places.retain(|p| p.peer != n.peer);
+        for p in l.places.iter_mut().filter(|p| p.peer == o.peer) {
+            p.peer = n.peer.clone();
+        }
+    }
+    if let Some(d) = s.by_id_mut(old) {
+        d.peer = n.peer;
+        d.address = n.address;
+    }
+    true
+}
+
+/// Measured resource use, for Diagnostics.
 #[derive(Default)]
 pub struct Resources {
     /// Memory right after launch (MB).
     pub launch_mb: f64,
     /// CPU sampling window: (time ms, CPU seconds) at its start.
     mark: Option<(f64, f64)>,
-    /// CPU over the last sample window (% of one core).
-    now: f64,
     /// Smoothed CPU while idle (not controlling, window untouched).
     idle: Option<f64>,
     /// CPU during the last session on a device.
@@ -91,6 +168,18 @@ pub struct Resources {
     ui_at: f64,
 }
 
+/// How Bluetooth on this PC is, in words for the user.
+pub struct Health {
+    pub good: bool,
+    /// Two or three words, for the tray and the sidebar.
+    pub word: String,
+    /// What is wrong and what to do about it (empty when all is well).
+    pub title: String,
+    pub advice: String,
+    /// Opening Windows' Bluetooth settings helps.
+    pub settings: bool,
+}
+
 #[derive(Default)]
 pub struct ViewState {
     /// The window is open: send it a model after every change.
@@ -99,21 +188,36 @@ pub struct ViewState {
     pub selected: Option<TargetId>,
     /// Started at sign-in (don't open the window by itself).
     pub login: bool,
-    /// The Arrange inspector shows "Add a device" (steps, what is waiting, what just connected).
+    /// The Arrange inspector shows "Add a device".
     pub adding: bool,
-    /// Which kind of device "Add a device" shows the steps for (`ADD_KINDS`).
-    add_kind: usize,
+    /// Which kind of device is being added (`ADD_KINDS`), once chosen.
+    pub add_kind: Option<usize>,
     /// A device added just now: its panel opens with a welcome until another is chosen.
     pub new_device: Option<TargetId>,
+    /// The new device isn't one of the old ones: the user said so.
+    not_old: BTreeSet<TargetId>,
+    /// The symbols to choose from are shown for this device.
+    symbols: Option<TargetId>,
     /// The next model moves the devices to their places with a glide.
     animate: Cell<bool>,
-    /// Latest connections and disconnections, newest first: (when ms, text).
-    activity: VecDeque<(f64, String)>,
-    /// Bluetooth adapter facts, read once at launch (reading them blocks briefly).
+    /// Bluetooth adapter facts, and whether they have been read yet.
     pub adapter: AdapterInfo,
+    pub adapter_known: bool,
     pub res: Resources,
     /// The layout a rename prompt is open for.
     renaming: Option<String>,
+    /// A new layout's name that is taken: asked whether to replace that one.
+    replacing: Option<String>,
+    /// Removed since the start: they must not come back by themselves.
+    pub forgotten: BTreeSet<String>,
+}
+
+fn button(title: &str, t: u32, look: Look) -> Ctl {
+    Ctl::Button { title: title.into(), tag: t, look }
+}
+
+fn switch(on: bool, t: u32) -> Vec<Ctl> {
+    vec![Ctl::Switch { on, tag: t, locked: false }]
 }
 
 impl App {
@@ -129,7 +233,80 @@ impl App {
     }
 
     pub(super) fn color_of(&self, id: TargetId) -> u32 {
-        device_color(self.settings.devices.iter().position(|d| d.id == id).unwrap_or(0))
+        device_color(id)
+    }
+
+    /// The one answer to "is Bluetooth all right?".
+    pub(super) fn health(&self) -> Health {
+        let ok = |word: &str| Health { good: true, word: word.into(), title: String::new(), advice: String::new(), settings: false };
+        let bad = |word: &str, title: &str, advice: String, settings| Health { good: false, word: word.into(), title: title.into(), advice, settings };
+        let a = &self.view.adapter;
+        if !self.prefs.welcomed {
+            return ok("Not started");
+        }
+        if !self.view.adapter_known {
+            return ok("Starting…");
+        }
+        if !a.present {
+            return bad(
+                "No Bluetooth",
+                "This PC has no working Bluetooth",
+                "If it does have Bluetooth, turn it on in Windows (or with its key on the keyboard). If not, plug in a USB Bluetooth 5 adapter; oneCursor notices it by itself.".into(),
+                true,
+            );
+        }
+        if !a.peripheral_role {
+            return bad(
+                "Adapter not supported",
+                "This Bluetooth adapter can't be a keyboard",
+                "oneCursor makes this PC act as a Bluetooth keyboard and mouse, and this adapter can only connect to them. A USB Bluetooth 5 adapter that supports the “LE peripheral role” can.".into(),
+                false,
+            );
+        }
+        if !self.bt_on {
+            return bad("Bluetooth is off", "Bluetooth is off on this PC", "Turn it on in Windows. Your devices then reconnect by themselves.".into(), true);
+        }
+        match self.air() {
+            Air::Up => ok("Ready"),
+            Air::Starting => ok("Starting…"),
+            // Windows takes a few seconds; longer than that is a problem.
+            Air::Quiet if self.quiet_since.is_none_or(|t| self.now() - t < 30_000.0) => ok("Starting…"),
+            Air::Quiet => bad(
+                "Can't be found",
+                "Devices can't find this PC right now",
+                "Windows has stopped announcing it. Turn Bluetooth off and on again in Windows; oneCursor keeps trying too.".into(),
+                true,
+            ),
+            Air::Failed(e) => bad(
+                "Bluetooth problem",
+                "Windows didn't let oneCursor use Bluetooth",
+                format!("Turn Bluetooth off and on again in Windows, or restart the PC; oneCursor keeps trying too. Windows says: {}", e.trim()),
+                true,
+            ),
+        }
+    }
+
+    /// The problem and what to do, at the top of wherever the user is.
+    fn trouble(&self) -> Option<Block> {
+        let h = self.health();
+        if h.good {
+            return None;
+        }
+        let mut ctls = Vec::new();
+        if h.settings {
+            ctls.push(button("Bluetooth settings", tag(A_OPEN_BT, 0, 0), Look::Primary));
+        }
+        ctls.push(button("Check again", tag(A_REFRESH_BT, 0, 0), Look::Normal));
+        Some(Block::Banner { text: h.title, sub: h.advice, tone: Tone::Attention, ctls })
+    }
+
+    fn paused_banner(&self) -> Option<Block> {
+        self.settings.paused.then(|| Block::Banner {
+            text: "oneCursor is paused".into(),
+            sub: "The pointer stays on this PC until you resume.".into(),
+            tone: Tone::Live,
+            ctls: vec![button("Resume", tag(A_PAUSE, 0, 0), Look::Primary)],
+        })
     }
 
     /// Human-readable status, and whether it is connected.
@@ -151,11 +328,9 @@ impl App {
         let pc = pc_name();
         if d.kind == DeviceKind::Computer {
             // A computer reconnects from its side; this PC can't call it back over Bluetooth LE.
-            format!(
-                "Reconnect from the computer: turn its Bluetooth off and on, or choose “{pc}” in its Bluetooth settings. If this PC asks to allow the pairing, accept it."
-            )
+            format!("On the computer, turn Bluetooth off and on, or choose “{pc}” in its Bluetooth settings. If this PC asks to allow the pairing, accept it.")
         } else {
-            format!("Turn on Bluetooth on the device and bring it near; it reconnects by itself. If it doesn't, tap “{pc}” in its Bluetooth settings.")
+            format!("Unlock it, turn its Bluetooth on and bring it near; it reconnects by itself. If it doesn't, tap “{pc}” in its Bluetooth settings.")
         }
     }
 
@@ -166,10 +341,6 @@ impl App {
             self.view.adding = false;
             self.view.selected = Some(id);
         }
-        let now = self.now();
-        let what = format!("{} {}", self.name_of(id), if connected { "connected" } else { "disconnected" });
-        self.view.activity.push_front((now, what));
-        self.view.activity.truncate(4);
     }
 
     /// Sample CPU every 2 s: the sidebar's live figure, and the idle average.
@@ -185,7 +356,6 @@ impl App {
         self.view.res.mark = Some((now, cpu));
         let pct = 100.0 * (cpu - c0) / ((now - t0) / 1000.0);
         let r = &mut self.view.res;
-        r.now = pct;
         // Idle: not on a device, and the window (if open) untouched for this sample.
         if !self.engine.is_remote() && now - r.ui_at > 2500.0 {
             r.idle = Some(match r.idle {
@@ -196,13 +366,25 @@ impl App {
     }
 
     fn meter(&self) -> Meter {
+        let h = self.health();
+        let state = if !h.good || !self.prefs.welcomed {
+            h.word
+        } else if self.settings.paused {
+            "Paused".into()
+        } else if self.on_hold() {
+            "On hold".into()
+        } else if let Some(t) = self.engine.active_target() {
+            format!("On {}", self.name_of(t))
+        } else {
+            h.word
+        };
         Meter {
-            bluetooth: self.bt_on,
-            paused: self.settings.paused,
+            state,
+            good: h.good,
+            paused: self.settings.paused || !self.prefs.welcomed,
             connected: self.settings.devices.iter().filter(|d| self.engine.is_linked(d.id)).count(),
             total: self.settings.devices.len(),
-            memory: format!("{:.1} MB", system::memory_mb()),
-            cpu: format!("{:.1}%", self.view.res.now),
+            tag: if self.prefs.welcomed { tag(A_PAUSE, 0, 0) } else { tag(A_WELCOME, 0, 0) },
         }
     }
 
@@ -222,7 +404,16 @@ impl App {
             let (st, _) = self.peer_status(d);
             s.push_str(&format!("  {} — {}, {}, {}\n", d.name, d.kind.label(), self.settings.placement_label(d), st.to_lowercase()));
         }
-        s.push_str(&format!("\nSettings in use: {}\n", self.settings_path.display()));
+        let r = &self.view.res;
+        let pct = |v: Option<f64>| v.map_or("not measured yet".to_string(), |v| format!("{v:.1}% of one core"));
+        s.push_str(&format!(
+            "\nMemory: {:.1} MB (at launch {:.1} MB)\nCPU while idle: {}\nCPU while on a device: {}\n",
+            system::memory_mb(),
+            r.launch_mb,
+            pct(r.idle),
+            pct(r.controlling)
+        ));
+        s.push_str(&format!("\nSettings in use: {}\nLog: {}\n", self.settings_path.display(), self.log_path.display()));
         let ui = self.ui.clone();
         let spawned = std::thread::Builder::new().name("oneCursor diagnostics".into()).spawn(move || {
             unsafe {
@@ -236,13 +427,18 @@ impl App {
         }
     }
 
+    fn toast(&self, s: impl Into<String>) {
+        self.ui.send(ToUi::Toast(s.into()));
+    }
+
     /// Ask for a name and save the desk as a new layout (answer: `Event::Text`).
     fn ask_new_layout(&mut self) {
-        let suggestion = ["Home desk", "Office", "Travel", "Studio", "Couch"].get(self.settings.layouts.len()).copied().unwrap_or("Layout");
+        let taken = |n: &str| self.settings.layouts.iter().any(|l| l.name == n);
+        let suggestion = LAYOUT_NAMES.iter().find(|n| !taken(n)).map(|n| n.to_string()).unwrap_or_else(|| (2..).map(|i| format!("Layout {i}")).find(|n| !taken(n)).unwrap_or_default());
         self.ui.send(ToUi::Prompt {
             title: "Save this desk as a layout".into(),
-            message: "Every device and where it sits. Switch layouts from the top of Arrange, and devices move back into place.".into(),
-            default: suggestion.into(),
+            message: "It remembers where every device sits. Arrange them differently for another place, save that too, and switch between them at the top of Arrange.".into(),
+            default: suggestion,
             ok: "Save".into(),
             tag: tag(A_LAYOUT_NEW, 0, 0),
         });
@@ -255,7 +451,7 @@ impl App {
             self.run_engine(|e, now, out| e.suspend(now, out));
         }
         if self.settings.use_layout(&name) {
-            log!("layout: {name}");
+            log!("layout chosen");
             self.view.animate.set(true);
             self.save();
             self.sync_targets();
@@ -267,10 +463,24 @@ impl App {
         self.view.page = Page::Arrange;
         self.view.selected = None;
         self.view.adding = true;
+        self.view.add_kind = None;
+        self.view.forgotten.clear();
         log!("add a device: waiting for one to connect");
-        if self.bt_on {
-            self.periph.ensure_advertising();
+        self.periph.check();
+        // One that is connected already but isn't known here (removed, or paired while
+        // oneCursor was closed) is the one that is meant.
+        for p in self.periph.ready_peers() {
+            self.adopt(&p);
+            self.update_link_for(&p);
         }
+    }
+
+    /// The device this new one may really be: same kind, known, and not here now.
+    fn maybe_old(&self, d: &Device) -> Option<&Device> {
+        if self.view.new_device != Some(d.id) || self.view.not_old.contains(&d.id) {
+            return None;
+        }
+        self.settings.devices.iter().find(|o| o.id != d.id && o.kind == d.kind && d.kind != DeviceKind::Unknown && !self.engine.is_linked(o.id))
     }
 
     /// A change in the window. Choice controls report the chosen index, which
@@ -282,6 +492,10 @@ impl App {
             A_EDGE | A_KIND | A_TV | A_SPEED | A_STYLE | A_ACCENT | A_SIZE | A_SPAN | A_ATTACH => value.round().max(0.0) as usize,
             _ => val,
         };
+        // The last entry of "Covers" is the custom part it has now.
+        if action == A_SPAN && val >= SPANS.len() {
+            return;
+        }
         self.on_menu(tag(action, id, val));
     }
 
@@ -302,8 +516,9 @@ impl App {
                 let edge = EDGES.into_iter().find(|e| e.side() == edge).unwrap_or(Edge::Right);
                 let mut ok = false;
                 self.reconfigure(id, |s| ok = s.place(id, parent, edge, [span.0, span.1]));
-                let what = self.settings.by_id(id).map(|d| self.settings.placement_label(d)).unwrap_or_default();
-                log!("arrange: {} → {}{}", self.name_of(id), what, if ok { "" } else { " (that spot is not allowed)" });
+                if !ok {
+                    self.toast("It can't sit there");
+                }
             }
             Event::Form(t, v) => self.on_window_form(t, v),
             Event::Text(t, text) => {
@@ -320,17 +535,29 @@ impl App {
                         self.save();
                     }
                     A_LAYOUT_NEW => {
-                        if self.settings.save_layout(&text) {
-                            log!("layout saved: {}", text.trim());
-                            self.save();
+                        let name: String = text.trim().chars().take(30).collect();
+                        if self.settings.layouts.iter().any(|l| l.name == name) {
+                            self.view.replacing = Some(name.clone());
+                            self.ui.send(ToUi::Confirm {
+                                title: format!("Replace “{name}”?"),
+                                message: "There is a layout with that name already. Replacing it forgets where the devices sat in it.".into(),
+                                ok: "Replace".into(),
+                                danger: true,
+                                tag: tag(A_LAYOUT_NEW, 0, 1),
+                            });
+                        } else {
+                            self.save_layout(&name);
                         }
                     }
                     A_LAYOUT_RENAME => {
                         if let Some(old) = self.view.renaming.take()
-                            && self.settings.rename_layout(&old, &text)
+                            && old != text.trim()
                         {
-                            log!("layout renamed: {old} → {}", text.trim());
-                            self.save();
+                            if self.settings.rename_layout(&old, &text) {
+                                self.save();
+                            } else {
+                                self.toast(format!("There is a layout called “{}” already", text.trim()));
+                            }
                         }
                     }
                     _ => {}
@@ -340,9 +567,17 @@ impl App {
                 self.view.open = false;
                 // Closing the window ends "Add a device".
                 self.view.adding = false;
+                self.periph.set_expected(None);
             }
         }
         self.update_ui();
+    }
+
+    fn save_layout(&mut self, name: &str) {
+        if self.settings.save_layout(name) {
+            self.save();
+            self.toast(format!("Saved as “{name}”"));
+        }
     }
 
     fn on_window_form(&mut self, t: u32, v: f64) {
@@ -350,31 +585,41 @@ impl App {
         match action {
             A_SELECT => {
                 self.view.selected = Some(id);
-                self.view.adding = false;
-            }
-            A_ARRANGE_DEV => {
-                self.view.selected = Some(id);
                 self.view.page = Page::Arrange;
+                self.view.adding = false;
             }
             A_SHOWWIN => {
                 self.settings.show_window = !self.settings.show_window;
                 self.save();
             }
+            A_FORGET if val == 0 => {
+                let Some(d) = self.settings.by_id(id) else { return };
+                self.ui.send(ToUi::Confirm {
+                    title: format!("Remove “{}”?", d.name),
+                    message: format!("Its name, place and settings here are deleted, and it is unpaired from this PC. To use it again, add it again. On the device, also forget “{}” in its Bluetooth settings.", pc_name()),
+                    ok: "Remove".into(),
+                    danger: true,
+                    tag: tag(A_FORGET, id, 1),
+                });
+            }
             A_FORGET => {
                 self.view.selected = None;
-                self.on_form(t, v);
+                self.view.new_device = None;
+                let name = self.name_of(id);
+                self.on_menu(tag(A_FORGET, id, 0));
+                self.toast(format!("{name} removed"));
             }
             A_REFRESH_BT => {
-                log!("refreshing Bluetooth: advertising, and each device's connection");
-                self.periph.ensure_advertising();
+                log!("checking Bluetooth");
+                self.periph.check();
                 let peers: Vec<String> = self.settings.devices.iter().map(|d| d.peer.clone()).collect();
                 for p in peers {
                     self.update_link_for(&p);
                 }
+                self.toast("Checking Bluetooth…");
             }
             A_SHOW_OFFLINE => {
                 self.settings.show_offline = !self.settings.show_offline;
-                log!("arrange: offline devices {}", if self.settings.show_offline { "shown" } else { "hidden" });
                 self.save();
             }
             A_SHOW_DEV => {
@@ -383,6 +628,37 @@ impl App {
                 }
                 self.save();
             }
+            A_USE_EDGE => {
+                let Some(peer) = self.settings.by_id(id).map(|d| d.peer.clone()) else { return };
+                if self.prefs.no_edge.contains(&peer) {
+                    self.prefs.no_edge.retain(|p| *p != peer);
+                } else {
+                    self.prefs.no_edge.push(peer);
+                }
+                self.save_prefs();
+                self.reconfigure(id, |_| {});
+            }
+            A_SAME => {
+                let new = self.view.new_device;
+                if val != YES as usize {
+                    self.view.not_old.extend(new);
+                } else if let Some(new) = new {
+                    let old = id;
+                    let peer = self.settings.by_id(old).map(|d| d.peer.clone()).unwrap_or_default();
+                    let fresh = self.settings.by_id(new).map(|d| d.peer.clone()).unwrap_or_default();
+                    self.reconfigure(new, |s| {
+                        join_devices(s, new, old);
+                    });
+                    for p in self.prefs.no_edge.iter_mut().filter(|p| **p == peer) {
+                        *p = fresh.clone();
+                    }
+                    self.save_prefs();
+                    self.view.new_device = None;
+                    self.view.selected = Some(old);
+                    self.toast(format!("{} is back", self.name_of(old)));
+                }
+            }
+            A_SYMBOLS => self.view.symbols = if self.view.symbols == Some(id) { None } else { Some(id) },
             A_SYMBOL_PICK => {
                 // 0: initials (no symbol). Clicking the symbol a device already has takes it off.
                 // The chip clicked comes as the value (the tag only names the device).
@@ -397,30 +673,62 @@ impl App {
             A_EMOJI => self.ui.send(ToUi::EmojiPanel(tag(A_SYMBOL, id, 0))),
             // Everything about adding a device stays on Arrange, where it will appear.
             A_PAIR => self.start_adding(),
-            A_ADD_DONE => self.view.adding = false,
-            A_ADD_KIND => self.view.add_kind = (v.max(0.0) as usize).min(ADD_KINDS.len() - 1),
+            A_ADD_DONE => {
+                self.view.adding = false;
+                self.periph.set_expected(None);
+            }
+            A_ADD_KIND => {
+                // `val` 1: back to the question.
+                self.view.add_kind = (val == 0).then_some((id as usize).min(ADD_KINDS.len() - 1));
+                self.periph.set_expected((self.view.add_kind == Some(0)).then_some(Topology::CompositeAbsolute));
+            }
+            A_WELCOME => {
+                self.prefs.welcomed = true;
+                self.save_prefs();
+                self.go_live();
+                self.start_adding();
+            }
+            A_TOUCH_DONE => {
+                self.prefs.touch_done = true;
+                self.save_prefs();
+            }
+            A_THEME => {
+                self.prefs.theme = [ThemeChoice::Windows, ThemeChoice::Light, ThemeChoice::Dark][(v.max(0.0) as usize).min(2)];
+                self.save_prefs();
+                self.send_looks();
+            }
+            A_TEXT_SIZE => {
+                self.prefs.size = SIZES_PCT[(v.max(0.0) as usize).min(SIZES_PCT.len() - 1)];
+                self.save_prefs();
+                self.send_looks();
+            }
+            A_GAMES => {
+                self.prefs.games = !self.prefs.games;
+                self.save_prefs();
+            }
+            A_KEYS => {
+                self.prefs.keys = !self.prefs.keys;
+                self.save_prefs();
+            }
             A_DEV_COLOUR => {
                 self.settings.feedback.device_colour = !self.settings.feedback.device_colour;
                 self.save();
                 self.preview_animation();
             }
-            A_CONNECT_CARDS => {
-                self.settings.feedback.connect_cards = !self.settings.feedback.connect_cards;
-                self.save();
-            }
             A_CONNECT_SOUND => {
                 self.settings.feedback.connect_sound = !self.settings.feedback.connect_sound;
                 self.save();
-            }
-            A_CARD_PREVIEW => {
-                // The card of a connected device (or the first one) as it would appear.
-                let pick = self.settings.devices.iter().find(|d| self.engine.is_linked(d.id)).or(self.settings.devices.first()).map(|d| d.id);
-                if let Some(id) = pick {
-                    self.preview_card(id);
+                if self.settings.feedback.connect_sound {
+                    self.ui.send(ToUi::Sound("Pop"));
                 }
             }
             A_LAYOUT => self.choose_layout(v.max(0.0) as usize),
             A_LAYOUT_USE => self.choose_layout(val),
+            A_LAYOUT_NEW if val == 1 => {
+                if let Some(name) = self.view.replacing.take() {
+                    self.save_layout(&name);
+                }
+            }
             A_LAYOUT_NEW => self.ask_new_layout(),
             A_LAYOUT_RENAME => {
                 if let Some(name) = self.settings.layouts.get(val).map(|l| l.name.clone()) {
@@ -428,14 +736,35 @@ impl App {
                     self.ui.send(ToUi::Prompt { title: "Rename layout".into(), message: String::new(), default: name, ok: "Rename".into(), tag: t });
                 }
             }
+            // `id` 1: the user has said yes.
             A_LAYOUT_DELETE => {
-                if let Some(name) = self.settings.layouts.get(val).map(|l| l.name.clone()) {
+                let Some(name) = self.settings.layouts.get(val).map(|l| l.name.clone()) else { return };
+                if id == 0 {
+                    self.ui.send(ToUi::Confirm {
+                        title: format!("Delete the layout “{name}”?"),
+                        message: "Your devices stay, where they are now.".into(),
+                        ok: "Delete".into(),
+                        danger: true,
+                        tag: tag(A_LAYOUT_DELETE, 1, val),
+                    });
+                } else {
                     self.settings.delete_layout(&name);
-                    log!("layout deleted: {name}");
                     self.save();
+                    self.toast(format!("“{name}” deleted"));
                 }
             }
             A_DOCTOR => self.show_diagnostics(),
+            A_LICENCES => {
+                let p = self.log_path.with_file_name("Licences.txt");
+                match std::fs::write(&p, LICENCES) {
+                    Ok(()) => system::open_path(&p),
+                    Err(e) => log!("licences: {e}"),
+                }
+            }
+            A_KEYBOARD => {
+                self.on_form(t, v);
+                self.toast("Asked the device to show or hide its keyboard");
+            }
             _ => self.on_form(t, v),
         }
     }
@@ -452,6 +781,7 @@ impl App {
                 id: d.id,
                 name: d.name.clone(),
                 kind: d.kind.label().to_string(),
+                color: self.color_of(d.id),
                 shape: match d.kind {
                     DeviceKind::Iphone => Shape::Phone,
                     DeviceKind::Android => Shape::AndroidPhone,
@@ -490,12 +820,7 @@ impl App {
             }
         }
         let hidden = total - tiles.len();
-        // Nothing chosen: show a device still waiting to be set up, if any.
-        let selected = self
-            .view
-            .selected
-            .filter(|id| self.settings.by_id(*id).is_some())
-            .or_else(|| self.settings.devices.iter().find(|d| d.kind == DeviceKind::Unknown).map(|d| d.id));
+        let selected = self.view.selected.filter(|id| self.settings.by_id(*id).is_some());
         let adding = self.view.adding && self.view.selected.is_none();
         Model {
             page: self.view.page,
@@ -504,10 +829,10 @@ impl App {
             inspector: if adding { self.add_blocks() } else { self.inspector_blocks(selected) },
             page_blocks: match self.view.page {
                 Page::Arrange => Vec::new(),
-                Page::Devices => self.devices_blocks(),
-                Page::Feedback => self.feedback_blocks(),
+                Page::Effects => self.effects_blocks(),
                 Page::Shortcuts => self.shortcuts_blocks(),
-                Page::General => self.general_blocks(),
+                Page::Settings => self.settings_blocks(),
+                Page::Help => self.help_blocks(),
             },
             header: self.header(),
             hidden,
@@ -516,107 +841,112 @@ impl App {
         }
     }
 
-    /// Controls at the right of the Arrange header: layouts, offline devices, adding.
+    /// Controls at the right of the Arrange header: layouts, and adding a device.
     fn header(&self) -> Vec<Ctl> {
         let mut h = Vec::new();
-        if self.settings.layouts.is_empty() {
-            h.push(Ctl::Button { title: "Save layout…".into(), tag: tag(A_LAYOUT_NEW, 0, 0), look: Look::Ghost });
-        } else {
-            h.push(Ctl::Seg {
+        if !self.prefs.welcomed {
+            return h;
+        }
+        if !self.settings.layouts.is_empty() {
+            h.push(Ctl::Select {
                 items: self.settings.layouts.iter().map(|l| l.name.clone()).collect(),
                 selected: self.settings.layout.as_ref().and_then(|n| self.settings.layouts.iter().position(|l| &l.name == n)).unwrap_or(usize::MAX),
                 tag: tag(A_LAYOUT, 0, 0),
             });
-            h.push(Ctl::Button { title: "+".into(), tag: tag(A_LAYOUT_NEW, 0, 0), look: Look::Ghost });
         }
-        h.push(Ctl::Text("Show offline".into()));
-        h.push(Ctl::Switch { on: self.settings.show_offline, tag: tag(A_SHOW_OFFLINE, 0, 0), locked: false });
-        h.push(Ctl::Button { title: "Pair a device".into(), tag: tag(A_PAIR, 0, 0), look: Look::Normal });
+        h.push(button("Add a device", tag(A_PAIR, 0, 0), Look::Primary));
         h
     }
 
-    /// The Arrange inspector while adding a device: what to do on the device, what
-    /// is waiting, and what just connected. A device that connects shows up on the
+    /// The first thing anyone sees: what this is, what it does with what they type, and
+    /// one button to start.
+    fn welcome_blocks(&self) -> Vec<Block> {
+        vec![
+            Block::Title { text: "Welcome to oneCursor".into(), sub: "One mouse and keyboard for all your devices".into(), dot: None },
+            Block::Steps(vec![
+                ("Add your devices".into(), "Phones, tablets, computers and TVs. They connect over Bluetooth; nothing to install on them.".into()),
+                ("Put them where they sit".into(), "Drag each one to the side of your screen it is really on.".into()),
+                ("Push the pointer across".into(), "It moves onto the device, and your keyboard and touchpad go with it. Push back to return.".into()),
+            ]),
+            Block::Note("While you are on a device, oneCursor sends it what you type, click and scroll. That goes over encrypted Bluetooth straight to the device: nothing is recorded, and nothing goes to the internet.".into()),
+            Block::Buttons(vec![button("Get started", tag(A_WELCOME, 0, 0), Look::Primary), button("Privacy policy", tag(A_PRIVACY, 0, 0), Look::Ghost)]),
+        ]
+    }
+
+    /// The Arrange inspector while adding a device: what it is, what to do on it, and
+    /// what to try when it doesn't show up. A device that connects shows up on the
     /// canvas and takes this panel's place.
     fn add_blocks(&self) -> Vec<Block> {
-        let a = &self.view.adapter;
-        let sub = if !a.present {
-            "No Bluetooth adapter found on this PC"
-        } else if !self.bt_on {
-            "Bluetooth is off on this PC"
-        } else {
-            "Waiting for a device to connect…"
-        };
-        let mut v = vec![
-            Block::Title { text: "Add a device".into(), sub: sub.into(), dot: None },
-            Block::Group(vec![Field::new(
-                "Adding",
-                vec![Ctl::Select { items: ADD_KINDS.iter().map(|k| k.to_string()).collect(), selected: self.view.add_kind, tag: tag(A_ADD_KIND, 0, 0) }],
-            )]),
-            Block::Steps(self.add_steps()),
-            Block::Note(format!("Devices list this PC by its Bluetooth name, “{}”. If Windows asks to allow the pairing, accept it.", pc_name())),
-            Block::Buttons(vec![
-                Ctl::Button { title: "Bluetooth settings".into(), tag: tag(A_OPEN_BT, 0, 0), look: Look::Normal },
-                Ctl::Button { title: "Done".into(), tag: tag(A_ADD_DONE, 0, 0), look: Look::Ghost },
-            ]),
-        ];
-        if !self.view.activity.is_empty() {
-            let now = self.now();
-            v.push(Block::Heading("Just now".into()));
-            v.extend(self.view.activity.iter().map(|(t, what)| Block::Note(format!("{what} · {}", ago(now - t)))));
+        let close = button("Close", tag(A_ADD_DONE, 0, 0), Look::Ghost);
+        // Steps that can't work yet would only waste someone's time.
+        if let Some(b) = self.trouble() {
+            return vec![Block::Title { text: "Add a device".into(), sub: "Bluetooth first, then the device".into(), dot: None }, b, Block::Buttons(vec![close])];
         }
-        let waiting: Vec<&Device> = self.settings.devices.iter().filter(|d| !d.hidden && !self.engine.is_linked(d.id)).collect();
+        let Some(k) = self.view.add_kind else {
+            return vec![
+                Block::Title { text: "Add a device".into(), sub: "What are you adding?".into(), dot: None },
+                Block::Group(ADD_KINDS.iter().enumerate().map(|(i, (name, sub, _))| Field::new(*name, Vec::new()).note(*sub).link(tag(A_ADD_KIND, i as u32, 0))).collect()),
+                Block::Buttons(vec![close]),
+            ];
+        };
+        let pc = pc_name();
+        let ready = self.health().word == "Ready";
+        let mut v = vec![
+            Block::Title {
+                text: ADD_KINDS[k].0.into(),
+                sub: if ready { "Waiting for it to connect…".into() } else { "Getting Bluetooth ready…".into() },
+                dot: None,
+            },
+            Block::Steps(self.add_steps(k)),
+            Block::Note("If this PC asks to allow the pairing, accept it. The device then appears here by itself.".into()),
+            Block::Heading(format!("Can't see “{pc}”?")),
+            Block::Note(match k {
+                0 => format!("Wait half a minute with the Bluetooth page open. If “{pc}” is under My Devices from before, tap the ⓘ beside it, forget it, and try again."),
+                1 => format!("Close the pairing page and open it again. If “{pc}” is listed from before, forget it first. A few older phones can't pair with a PC this way."),
+                2 => format!("Turn that computer's Bluetooth off and on and look again. If “{pc}” is listed from before, remove it first."),
+                _ => format!("Search again on the device. If “{pc}” is listed from before, remove it first."),
+            }),
+        ];
+        v.push(Block::Buttons(vec![button("Back", tag(A_ADD_KIND, 0, 1), Look::Normal), button("Bluetooth settings", tag(A_OPEN_BT, 0, 0), Look::Normal), close]));
+        let waiting: Vec<&Device> = self.settings.devices.iter().filter(|d| !self.engine.is_linked(d.id)).collect();
         if !waiting.is_empty() {
-            v.push(Block::Heading("Already added, not connected".into()));
-            v.push(Block::Group(
-                waiting
-                    .iter()
-                    .map(|d| {
-                        let (status, _) = self.peer_status(d);
-                        // Rows are narrow: a short reason here, the full advice when selected.
-                        let why = if d.kind == DeviceKind::Computer { "Reconnect from the computer's Bluetooth settings" } else { "Out of range, or its Bluetooth is off" };
-                        Field::new(d.label(), vec![Ctl::Status { tone: Self::tone_for(&status, false), text: status }])
-                            .note(why)
-                            .dot(self.color_of(d.id))
-                            .link(tag(A_SELECT, d.id, 0))
-                    })
-                    .collect(),
-            ));
+            v.push(Block::Heading("Added before, offline now".into()));
+            v.push(Block::Note("No need to add these again. Choose one to see how to bring it back.".into()));
+            v.push(Block::Group(waiting.iter().map(|d| Field::new(d.label(), Vec::new()).dot(self.color_of(d.id)).link(tag(A_SELECT, d.id, 0))).collect()));
         }
         v
     }
 
-    /// The steps on the device being added, for the kind chosen in the panel.
-    fn add_steps(&self) -> Vec<(String, String)> {
+    /// The steps on the device being added.
+    fn add_steps(&self, kind: usize) -> Vec<(String, String)> {
         let pc = pc_name();
-        let s = |a: &str, b: String| (a.to_string(), b);
-        match self.view.add_kind {
-            // iPhone or iPad
+        let tap = |verb: &str| format!("{verb} “{pc}”");
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        match kind {
             0 => vec![
-                s("Open Bluetooth", "On the iPhone or iPad: Settings › Bluetooth.".into()),
-                s(&format!("Tap {pc}"), "Under Other Devices. Accept the pairing on the device and on this PC.".into()),
-                s("Show the pointer", "Settings › Accessibility › Touch › AssistiveTouch on. Then drag it here to where it sits.".into()),
+                s("Open Bluetooth", "On the iPhone or iPad: Settings › Bluetooth."),
+                s(&tap("Tap"), "It is this laptop or PC's name, under Other Devices. Then tap Pair, here too if asked."),
+                s("Turn the pointer on", "Settings › Accessibility › Touch › AssistiveTouch. Without it an iPhone shows no pointer."),
             ],
-            // Android
             1 => vec![
-                s("Open Bluetooth", "Settings › Connected devices › Pair new device. Keep it open until it pairs.".into()),
-                s(&format!("Tap {pc}"), "Confirm the code on both. This works when the phone pairs over Bluetooth LE.".into()),
-                s("Place it", "It appears here by itself. Drag it to where it sits.".into()),
+                s("Open Bluetooth", "Settings › Connected devices › Pair new device. On Samsung: Settings › Connections › Bluetooth › Scan."),
+                s(&tap("Tap"), "It is this PC's name. Compare the code on both and accept it."),
+                s("Place it", "Drag it here to the side of your screen it sits on."),
             ],
-            // Windows PC or Mac
             2 => vec![
-                s(
-                    "Open Bluetooth",
-                    "On a PC: Settings › Bluetooth & devices › Add device › Bluetooth. On a Mac: System Settings › Bluetooth.".into(),
-                ),
-                s(&format!("Choose {pc}"), "Pick the entry shown as a keyboard or computer, not audio. Confirm the code on both sides.".into()),
-                s("Place it", "It appears here by itself. Drag it to the side where the computer sits.".into()),
+                s("Open Bluetooth", "On a PC: Settings › Bluetooth & devices › Add device › Bluetooth. On a Mac: System Settings › Bluetooth."),
+                s(&tap("Choose"), "It is this PC's name. Compare the code on both and accept it."),
+                s("Place it", "Drag it here to the side of your screen it sits on."),
             ],
-            // Anything else
+            3 => vec![
+                s("Open Bluetooth", "On the TV: Settings › Remotes & accessories › Add accessory."),
+                s(&tap("Choose"), "It is this PC's name. Accept the pairing with the remote."),
+                s("Place it", "Drag it here to the side of your screen the TV is on."),
+            ],
             _ => vec![
-                s("Open Bluetooth", "On the device, open the settings that list new Bluetooth devices.".into()),
-                s(&format!("Choose {pc}"), "Accept the code on both sides.".into()),
-                s("Place it", "It appears here by itself. Drag it to where it sits.".into()),
+                s("Open Bluetooth", "On the device, open the settings that list new Bluetooth devices."),
+                s(&tap("Choose"), "It is this PC's name. Accept the code on both sides."),
+                s("Place it", "Drag it here to where it sits."),
             ],
         }
     }
@@ -627,190 +957,205 @@ impl App {
             return self.desk_blocks();
         };
         let (status_label, linked) = self.peer_status(d);
-        let state = status_label.to_lowercase();
         let shortcut = if n < 9 { format!(" · Ctrl+Alt+{}", n + 1) } else { String::new() };
-        let candidates = self.settings.attach_candidates(d.id);
-        let mut beside = vec!["This PC".to_string()];
-        beside.extend(candidates.iter().filter_map(|c| self.settings.by_id(*c)).map(|p| p.name.clone()));
         let unknown = d.kind == DeviceKind::Unknown;
         let kinds: Vec<String> = DeviceKind::ALL.iter().map(|k| k.label().to_string()).collect();
-        let mut input = Vec::new();
-        // A new device chooses its type at the top instead.
-        if !unknown {
-            input.push(Field::new(
-                "Type",
-                vec![Ctl::Select {
-                    items: kinds.clone(),
-                    // Not set yet: the selector reads "Choose…".
-                    selected: DeviceKind::ALL.iter().position(|k| *k == d.kind).unwrap_or(usize::MAX),
-                    tag: tag(A_KIND, d.id, 0),
-                }],
-            ));
+        let new = self.view.new_device == Some(d.id);
+
+        // ---- what it is, how it is, and what to do about that
+        let mut v = vec![Block::Title {
+            text: if unknown && new { "New device".into() } else { d.label() },
+            sub: if unknown { format!("{status_label}{shortcut}") } else { format!("{} · {status_label}{shortcut}", d.kind.label()) },
+            dot: Some(self.color_of(d.id)),
+        }];
+        v.extend(self.trouble());
+        v.extend(self.paused_banner());
+        if let Some(o) = self.maybe_old(d) {
+            v.push(Block::Banner {
+                text: format!("Is this your “{}”?", o.name),
+                sub: "It was added before and is offline now. If it is the same one, it keeps its name, place and settings.".into(),
+                tone: Tone::Live,
+                ctls: vec![
+                    button("Yes, the same", tag(A_SAME, o.id, 0) | YES, Look::Primary),
+                    button("No, it's another", tag(A_SAME, o.id, 0), Look::Normal),
+                ],
+            });
         }
-        input.extend([
-            Field::new(
-                "Speed",
-                vec![Ctl::Select {
-                    items: SPEEDS.iter().map(|s| format!("{s}×")).collect(),
-                    selected: SPEEDS.iter().position(|s| (d.speed - s).abs() < 1e-6).unwrap_or(2),
-                    tag: tag(A_SPEED, d.id, 0),
-                }],
-            ),
-            Field::new("Reverse scroll", vec![Ctl::Switch { on: d.invert_scroll, tag: tag(A_SCROLL, d.id, 0), locked: false }]),
-        ]);
-        if d.is_ios() || d.kind == DeviceKind::AndroidTablet {
-            input.push(Field::new("Landscape", vec![Ctl::Switch { on: d.landscape, tag: tag(A_LANDSCAPE, d.id, 0), locked: false }]));
-        }
-        if d.is_ios() && self.engine.is_linked(d.id) {
-            input.push(
-                Field::new("On-screen keyboard", vec![Ctl::Button { title: "Show or hide".into(), tag: tag(super::A_KEYBOARD, d.id, 0), look: Look::Normal }])
-                    .note("iOS hides it while a keyboard is connected. Also Ctrl+Alt+K while on it"),
-            );
-        }
-        if d.kind == DeviceKind::AndroidTv {
-            input.push(Field::new(
-                "Control",
-                vec![Ctl::Seg { items: vec!["Pointer".into(), "D-pad".into()], selected: usize::from(d.tv_control == TvControl::Dpad), tag: tag(A_TV, d.id, 0) }],
-            ));
-        }
-        let mut v = Vec::new();
         if unknown {
-            v.push(Block::Title { text: "New device".into(), sub: format!("{state}{shortcut}"), dot: Some(self.color_of(d.id)) });
-            v.push(Block::Note("Bluetooth doesn't say what it is. Choose its type, then drag it to the edge of your screen it really sits beside.".into()));
-            v.push(Block::Group(vec![Field::new("This is", vec![Ctl::Select { items: kinds, selected: usize::MAX, tag: tag(A_KIND, d.id, 0) }])]));
-        } else {
-            v.push(Block::Title { text: d.label(), sub: format!("{} · {state}{shortcut}", d.kind.label()), dot: Some(self.color_of(d.id)) });
-        }
-        if self.view.new_device == Some(d.id) {
             v.push(Block::Group(vec![
-                Field::new("Added just now", vec![Ctl::Status { text: status_label.clone(), tone: Self::tone_for(&status_label, linked) }])
-                    .note("Name it, then drag it to where it really sits"),
+                Field::new("What is it?", vec![Ctl::Select { items: kinds.clone(), selected: usize::MAX, tag: tag(A_KIND, d.id, 0) }])
+                    .note("Its Bluetooth name doesn't say. The pointer crosses to it once you have chosen"),
             ]));
+        } else if new {
+            v.push(Block::Note("Added. Give it a name if you like, and drag it to the side of your screen it really sits on.".into()));
         }
-        // How it appears: the user's own name and symbol, and whether it's on the canvas.
-        let shown_note = if d.hidden {
-            "Hidden from this view. It still works as usual"
-        } else if !self.settings.show_offline && !linked {
-            "Offline devices are hidden; Show offline is in General"
-        } else {
-            "Turn off to keep the view tidy"
-        };
-        // Name and symbol in one place, with the badge they make; changes apply as you type.
+        if self.health().good && !self.settings.paused {
+            if linked && self.engine.active_target() == Some(d.id) {
+                v.push(Block::Note("The pointer is on it now. To come back: push it out the way it went in, or press the left Ctrl key three times.".into()));
+            } else if linked {
+                v.push(Block::Buttons(vec![button("Control now", tag(A_CONTROL, d.id, 0), Look::Primary)]));
+                v.push(Block::Note("Or push the pointer through its coloured line. To come back, push the other way, or press the left Ctrl key three times.".into()));
+            } else {
+                v.push(Block::Banner {
+                    text: "Not connected".into(),
+                    sub: self.offline_hint(d),
+                    tone: Tone::Quiet,
+                    ctls: vec![button("Bluetooth settings", tag(A_OPEN_BT, 0, 0), Look::Normal)],
+                });
+            }
+        }
+        if d.is_ios() && !self.prefs.touch_done {
+            let what = if d.kind == DeviceKind::Ipad { "iPad" } else { "iPhone" };
+            v.push(Block::Banner {
+                text: format!("One more step on the {what}"),
+                sub: "No pointer on its screen? Turn on Settings › Accessibility › Touch › AssistiveTouch there.".into(),
+                tone: Tone::Live,
+                ctls: vec![button("Done", tag(A_TOUCH_DONE, 0, 0), Look::Normal)],
+            });
+        }
+        // It was given the other pointer layout before its type was known.
+        if !unknown && linked && self.periph.served_layout(&d.peer).is_some_and(|t| t != layout_of(d)) {
+            v.push(Block::Note("Turn Bluetooth off and on again on the device once: it still uses the pointer meant for another type of device.".into()));
+        }
+
+        // ---- name
+        v.push(Block::Heading("Name".into()));
         v.push(Block::Identity {
             name: d.name.clone(),
             symbol: d.symbol.clone(),
             color: self.color_of(d.id),
             picks: SYMBOL_PICKS.iter().map(|e| e.to_string()).collect(),
+            open: self.view.symbols == Some(d.id),
             name_tag: tag(A_NAME, d.id, 0),
             symbol_tag: tag(A_SYMBOL, d.id, 0),
             pick_tag: tag(A_SYMBOL_PICK, d.id, 0),
             more_tag: tag(A_EMOJI, d.id, 0),
+            open_tag: tag(A_SYMBOLS, d.id, 0),
         });
-        v.push(Block::Group(vec![
-            Field::new("Show in Arrange", vec![Ctl::Switch { on: !d.hidden, tag: tag(A_SHOW_DEV, d.id, 0), locked: false }]).note(shown_note),
-        ]));
-        let tip = match d.kind {
-            DeviceKind::Iphone => Some("The pointer shows on iPhone only with Settings › Accessibility › Touch › AssistiveTouch turned on."),
-            DeviceKind::AndroidTv => Some("Right-click is Back, middle-click is Home. If the TV shows no pointer, choose D-pad above."),
-            _ => None,
-        };
-        v.extend([
-            Block::Heading("Placement".into()),
-            Block::Group(vec![
-                Field::new(
-                    "Beside",
-                    vec![Ctl::Select {
-                        items: beside,
-                        selected: d.parent.and_then(|p| candidates.iter().position(|c| *c == p)).map_or(0, |i| i + 1),
-                        tag: tag(A_ATTACH, d.id, 0),
-                    }],
-                ),
-                Field::new(
-                    "Edge",
-                    vec![Ctl::Seg {
-                        items: EDGES.iter().map(|e| e.label().to_string()).collect(),
-                        selected: EDGES.iter().position(|e| *e == d.edge).unwrap_or(0),
-                        tag: tag(A_EDGE, d.id, 0),
-                    }],
-                ),
-                Field::new(
-                    "Covers",
-                    vec![Ctl::Select {
-                        items: SPANS.iter().map(|s| d.edge.span_label(*s)).collect(),
-                        selected: SPANS.iter().position(|s| *s == d.span).unwrap_or(0),
-                        tag: tag(A_SPAN, d.id, 0),
-                    }],
-                ),
-            ]),
-            Block::Heading("Input".into()),
-            Block::Group(input),
-        ]);
-        if let Some(t) = tip {
-            v.push(Block::Note(t.into()));
+
+        // ---- place
+        let candidates = self.settings.attach_candidates(d.id);
+        let uses_edge = !self.prefs.no_edge.contains(&d.peer);
+        let mut place = Vec::new();
+        if !candidates.is_empty() {
+            let mut beside = vec!["This PC".to_string()];
+            beside.extend(candidates.iter().filter_map(|c| self.settings.by_id(*c)).map(|p| p.name.clone()));
+            place.push(Field::new(
+                "Beside",
+                vec![Ctl::Select { items: beside, selected: d.parent.and_then(|p| candidates.iter().position(|c| *c == p)).map_or(0, |i| i + 1), tag: tag(A_ATTACH, d.id, 0) }],
+            ));
         }
-        let forget = Ctl::Button { title: "Forget…".into(), tag: tag(A_FORGET, d.id, 0), look: Look::Danger };
-        if self.settings.paused {
-            v.push(Block::Note("Capturing is paused — resume oneCursor to control connected devices.".into()));
-            v.push(Block::Buttons(vec![Ctl::Button { title: "Resume".into(), tag: tag(A_PAUSE, 0, 0), look: Look::Normal }, forget]));
-        } else if linked {
-            v.push(Block::Buttons(vec![Ctl::Button { title: "Control now".into(), tag: tag(A_CONTROL, d.id, 0), look: Look::Normal }, forget]));
+        place.push(Field::new(
+            "Side",
+            vec![Ctl::Seg { items: EDGES.iter().map(|e| e.label().to_string()).collect(), selected: EDGES.iter().position(|e| *e == d.edge).unwrap_or(0), tag: tag(A_EDGE, d.id, 0) }],
+        ));
+        let mut parts: Vec<String> = SPANS.iter().map(|s| d.edge.span_label(*s)).collect();
+        let part = SPANS.iter().position(|s| *s == d.span).unwrap_or_else(|| {
+            parts.push(format!("{:.0}–{:.0} %", d.span[0] * 100.0, d.span[1] * 100.0));
+            SPANS.len()
+        });
+        place.push(Field::new("Covers", vec![Ctl::Select { items: parts, selected: part, tag: tag(A_SPAN, d.id, 0) }]));
+        place.push(Field::new("Cross at this side", switch(uses_edge, tag(A_USE_EDGE, d.id, 0))).note(if uses_edge {
+            "Push the pointer through the side to move onto it".to_string()
+        } else if n < 9 {
+            format!("Off: reach it with Ctrl+Alt+{} or “Control now”", n + 1)
         } else {
-            v.push(Block::Note(self.offline_hint(d)));
-            v.push(Block::Buttons(vec![Ctl::Button { title: "Bluetooth settings".into(), tag: tag(A_OPEN_BT, 0, 0), look: Look::Normal }, forget]));
+            "Off: reach it with “Control now”".to_string()
+        }));
+        v.push(Block::Heading("Place".into()));
+        v.push(Block::Group(place));
+
+        // ---- pointer and keys
+        let mut input = Vec::new();
+        if !unknown {
+            input.push(Field::new("Type", vec![Ctl::Select { items: kinds, selected: DeviceKind::ALL.iter().position(|k| *k == d.kind).unwrap_or(usize::MAX), tag: tag(A_KIND, d.id, 0) }]));
         }
+        input.extend([
+            Field::new(
+                "Pointer speed",
+                vec![Ctl::Select { items: SPEEDS.iter().map(|s| format!("{s}×")).collect(), selected: SPEEDS.iter().position(|s| (d.speed - s).abs() < 1e-6).unwrap_or(2), tag: tag(A_SPEED, d.id, 0) }],
+            ),
+            Field::new("Reverse scrolling", switch(d.invert_scroll, tag(A_SCROLL, d.id, 0))),
+        ]);
+        if d.is_ios() || d.kind == DeviceKind::AndroidTablet {
+            input.push(Field::new("Lies sideways", switch(d.landscape, tag(A_LANDSCAPE, d.id, 0))).note("Landscape: set it the way you hold it"));
+        }
+        if d.is_ios() && linked {
+            input.push(
+                Field::new("On-screen keyboard", vec![button("Show or hide", tag(A_KEYBOARD, d.id, 0), Look::Normal)])
+                    .note("It hides while a keyboard is connected. Also Ctrl+Alt+K while on it"),
+            );
+        }
+        if d.kind == DeviceKind::AndroidTv {
+            let dpad = d.tv_control == TvControl::Dpad;
+            input.push(
+                Field::new("Control it with", vec![Ctl::Seg { items: vec!["Pointer".into(), "Arrows".into()], selected: usize::from(dpad), tag: tag(A_TV, d.id, 0) }])
+                    .note(if dpad { "Moving the mouse presses the remote's arrow keys; a click is OK" } else { "If the TV shows no pointer, choose Arrows. Right-click is Back, middle-click is Home" }),
+            );
+        }
+        v.push(Block::Heading("Pointer and keys".into()));
+        v.push(Block::Group(input));
+
+        // ---- the rest
+        v.push(Block::Heading("This device".into()));
+        v.push(Block::Group(vec![Field::new("Show on the picture", switch(!d.hidden, tag(A_SHOW_DEV, d.id, 0))).note(if d.hidden { "Hidden. It works as usual" } else { "Off keeps the picture tidy; it works as usual" })]));
+        v.push(Block::Buttons(vec![button("Remove device…", tag(A_FORGET, d.id, 0), Look::Danger)]));
         v
     }
 
     /// The inspector with nothing selected: this PC, its devices and layouts.
     fn desk_blocks(&self) -> Vec<Block> {
+        if !self.prefs.welcomed {
+            return self.welcome_blocks();
+        }
         let displays = self.monitors.len();
         let count = self.settings.devices.len();
-        let hidden_manual = self.settings.devices.iter().filter(|d| d.hidden).count();
-        let hidden_offline =
-            if self.settings.show_offline { 0 } else { self.settings.devices.iter().filter(|d| !d.hidden && !self.engine.is_linked(d.id)).count() };
         let linked = self.settings.devices.iter().filter(|d| self.engine.is_linked(d.id)).count();
         let mut v = vec![Block::Title {
-            text: "Your desk".into(),
-            sub: if count == 0 {
-                format!("{displays} display{} · no devices yet", plural(displays))
-            } else {
-                format!("{linked} of {count} connected · {displays} display{}", plural(displays))
-            },
+            text: "Your devices".into(),
+            sub: if count == 0 { format!("None yet · {displays} display{}", plural(displays)) } else { format!("{linked} of {count} connected · {displays} display{}", plural(displays)) },
             dot: None,
         }];
-        if hidden_manual > 0 || hidden_offline > 0 {
-            let msg = match (hidden_manual, hidden_offline) {
-                (m, o) if m > 0 && o > 0 => format!("{m} hidden and {o} offline not shown. Show them from Devices, or with Show offline in General."),
-                (1, _) => "1 device is hidden from Arrange. Show it again from Devices.".to_string(),
-                (m, _) if m > 0 => format!("{m} devices are hidden from Arrange. Show them again from Devices."),
-                (_, 1) => "1 offline device is not shown. Turn on Show offline in General to see it.".to_string(),
-                (_, o) => format!("{o} offline devices are not shown. Turn on Show offline in General to see them."),
-            };
-            v.push(Block::Note(msg));
-        }
+        v.extend(self.trouble());
+        v.extend(self.paused_banner());
         if count == 0 {
-            v.push(Block::Note("Add your first device and it appears here as soon as it connects.".into()));
-            v.push(Block::Buttons(vec![Ctl::Button { title: "Add a device".into(), tag: tag(A_PAIR, 0, 0), look: Look::Primary }]));
+            v.push(Block::Note("Add your first device. It appears here as soon as it connects, and you drag it to where it sits.".into()));
+            v.push(Block::Buttons(vec![button("Add a device", tag(A_PAIR, 0, 0), Look::Primary)]));
             return v;
         }
-        v.push(Block::Heading("Devices".into()));
         v.push(Block::Group(
             self.settings
                 .devices
                 .iter()
                 .map(|d| {
                     let (status, linked) = self.peer_status(d);
-                    let where_ = if d.hidden { "Hidden from Arrange".to_string() } else { self.settings.placement_label(d) };
-                    Field::new(d.label(), vec![Ctl::Status { tone: Self::tone_for(&status, linked), text: status }])
-                        .note(where_)
-                        .dot(self.color_of(d.id))
-                        .link(tag(A_SELECT, d.id, 0))
+                    let mut where_ = self.settings.placement_label(d);
+                    if d.kind == DeviceKind::Unknown {
+                        where_ = "Choose what it is".into();
+                    } else if self.prefs.no_edge.contains(&d.peer) {
+                        where_ = "Shortcut only".into();
+                    }
+                    if d.hidden {
+                        where_.push_str(" · hidden");
+                    }
+                    Field::new(d.label(), vec![Ctl::Status { tone: Self::tone_for(&status, linked), text: status }]).note(where_).dot(self.color_of(d.id)).link(tag(A_SELECT, d.id, 0))
                 })
                 .collect(),
         ));
+        if linked > 0 && !self.prefs.been_back && !self.settings.paused {
+            v.push(Block::Banner {
+                text: "Try it now".into(),
+                sub: "Push the pointer through a device's coloured line. To come back, push the other way, or press the left Ctrl key three times.".into(),
+                tone: Tone::Live,
+                ctls: Vec::new(),
+            });
+        }
+        v.push(Block::Group(vec![
+            Field::new("Show offline devices", switch(self.settings.show_offline, tag(A_SHOW_OFFLINE, 0, 0))).note("On the picture, dimmed until they are back"),
+        ]));
         v.push(Block::Heading("Layouts".into()));
         if self.settings.layouts.is_empty() {
-            v.push(Block::Note("Save this desk as a layout, then arrange another for elsewhere. Switching puts every device back where it sat.".into()));
+            v.push(Block::Note("Work in more than one place? Save where the devices sit here, arrange them for the other place, save that too, and switch.".into()));
         } else {
             v.push(Block::Group(
                 self.settings
@@ -828,86 +1173,16 @@ impl App {
                     .collect(),
             ));
         }
-        let mut btns = vec![Ctl::Button { title: "Save as new…".into(), tag: tag(A_LAYOUT_NEW, 0, 0), look: Look::Normal }];
+        let mut btns = vec![button("Save as a layout…", tag(A_LAYOUT_NEW, 0, 0), Look::Normal)];
         if let Some(i) = self.settings.layout.as_ref().and_then(|n| self.settings.layouts.iter().position(|l| &l.name == n)) {
-            btns.push(Ctl::Button { title: "Rename…".into(), tag: tag(A_LAYOUT_RENAME, 0, i), look: Look::Ghost });
-            btns.push(Ctl::Button { title: "Delete".into(), tag: tag(A_LAYOUT_DELETE, 0, i), look: Look::Danger });
+            btns.push(button("Rename…", tag(A_LAYOUT_RENAME, 0, i), Look::Normal));
+            btns.push(button("Delete…", tag(A_LAYOUT_DELETE, 0, i), Look::Danger));
         }
         v.push(Block::Buttons(btns));
-        v.push(Block::Heading("Tips".into()));
-        v.push(Block::Note("Push the pointer through a device's coloured line to move onto it; push back to return.".into()));
-        v.push(Block::Note("Drop a device on another's spot to share that edge, or beside another device to chain them.".into()));
         v
     }
 
-    /// Bluetooth on this PC: (status word, tone, explanation).
-    fn bluetooth_state(&self) -> (String, Tone, String) {
-        let a = &self.view.adapter;
-        if !a.present {
-            ("Needs an adapter".into(), Tone::Attention, "No Bluetooth adapter found. Turn Bluetooth on, or plug in a USB Bluetooth 5 adapter.".into())
-        } else if !a.peripheral_role {
-            (
-                "Not supported".into(),
-                Tone::Attention,
-                "This adapter can't act as a Bluetooth keyboard. A USB Bluetooth 5 adapter that supports the LE peripheral role is needed.".into(),
-            )
-        } else if !self.bt_on {
-            ("Off".into(), Tone::Attention, "Bluetooth is turned off on this PC.".into())
-        } else if !self.periph.is_published() {
-            ("Getting ready".into(), Tone::Quiet, "Getting ready…".into())
-        } else {
-            ("Ready".into(), Tone::Good, format!("Devices find it as “{}”.", pc_name()))
-        }
-    }
-
-    fn devices_blocks(&self) -> Vec<Block> {
-        let (word, tone, note) = self.bluetooth_state();
-        let bt_trailing = vec![
-            Ctl::Status { text: word, tone },
-            Ctl::Button { title: "Refresh".into(), tag: tag(A_REFRESH_BT, 0, 0), look: Look::Ghost },
-            Ctl::Button { title: "Bluetooth settings".into(), tag: tag(A_OPEN_BT, 0, 0), look: Look::Normal },
-        ];
-        let mut v = vec![
-            Block::Heading("This PC".into()),
-            Block::Group(vec![Field::new("Bluetooth", bt_trailing).note(note)]),
-            Block::Heading("Devices".into()),
-        ];
-        if self.settings.devices.is_empty() {
-            v.push(Block::Note("Nothing paired yet. Add a device and follow the three steps on it.".into()));
-        } else {
-            v.push(Block::Group(
-                self.settings
-                    .devices
-                    .iter()
-                    .enumerate()
-                    .map(|(n, d)| {
-                        let (status_text, linked) = self.peer_status(d);
-                        let mut trailing = vec![Ctl::Status { tone: Self::tone_for(&status_text, linked), text: status_text }];
-                        if d.hidden {
-                            trailing.push(Ctl::Button { title: "Show".into(), tag: tag(A_SHOW_DEV, d.id, 0), look: Look::Ghost });
-                        }
-                        if n < 9 && linked {
-                            trailing.push(Ctl::Keys(vec!["Ctrl".into(), "Alt".into(), format!("{}", n + 1)]));
-                        }
-                        let hidden = if d.hidden { " · hidden from Arrange" } else { "" };
-                        Field::new(d.label(), trailing)
-                            .note(format!("{} · {}{hidden}", d.kind.label(), self.settings.placement_label(d)))
-                            .dot(self.color_of(d.id))
-                            .link(tag(A_ARRANGE_DEV, d.id, 0))
-                    })
-                    .collect(),
-            ));
-        }
-        v.push(Block::Note(
-            "Open a device to rename or forget it. To remove one for good, also forget this PC in its Bluetooth settings (and remove it under Bluetooth & devices here), or it comes back when it reconnects.".into(),
-        ));
-        v.push(Block::Heading("Add a device".into()));
-        v.push(Block::Buttons(vec![Ctl::Button { title: "Add a device".into(), tag: tag(A_PAIR, 0, 0), look: Look::Primary }]));
-        v.push(Block::Note("iPhone and iPad show the pointer only with Settings › Accessibility › Touch › AssistiveTouch turned on.".into()));
-        v
-    }
-
-    fn feedback_blocks(&self) -> Vec<Block> {
+    fn effects_blocks(&self) -> Vec<Block> {
         let f = &self.settings.feedback;
         let hex = |rgb: [f64; 3]| rgb.iter().fold(0u32, |acc, c| (acc << 8) | (c * 255.0).round() as u32);
         let subs = [
@@ -918,13 +1193,19 @@ impl App {
             "Traces the edge you crossed",
         ];
         let size_i = SIZES.iter().position(|s| (f.intensity - s).abs() < 1e-6).unwrap_or(2);
-        let switch = |on: bool, a: u32| vec![Ctl::Switch { on, tag: tag(a, 0, 0), locked: false }];
-        let mut v = vec![
-            Block::Heading("When the pointer crosses".into()),
-            Block::Group(vec![
-                Field::new("Animate crossings", switch(f.glow, A_GLOW)).note("A short animation where the pointer leaves and arrives, and a glow as it nears a device"),
-            ]),
-        ];
+        let on = |on: bool, a: u32| switch(on, tag(a, 0, 0));
+        let mut v = vec![Block::Heading("When the pointer crosses".into())];
+        if !self.animate {
+            v.push(Block::Banner {
+                text: "Animations are off in Windows".into(),
+                sub: "Settings › Accessibility › Visual effects › Animation effects. oneCursor follows that: only the glow near a side is shown.".into(),
+                tone: Tone::Quiet,
+                ctls: Vec::new(),
+            });
+        }
+        v.push(Block::Group(vec![
+            Field::new("Animate crossings", on(f.glow, A_GLOW)).note("A short animation where the pointer leaves and arrives, and a glow as it nears a device"),
+        ]));
         if f.glow {
             v.push(Block::Cards {
                 items: Animation::ALL.iter().zip(subs).map(|(a, s)| (a.label().to_string(), s.to_string())).collect(),
@@ -932,133 +1213,153 @@ impl App {
                 tag: tag(A_STYLE, 0, 0),
                 color: if f.device_colour { self.settings.devices.first().map_or(hex(f.accent.rgb()), |d| self.color_of(d.id)) } else { hex(f.accent.rgb()) },
             });
-            v.push(Block::Note("Choose one to see it play at the edge of your screen.".into()));
-            let mut look = vec![
-                Field::new("Each device's own colour", switch(f.device_colour, A_DEV_COLOUR)).note("The colour it has on the canvas, so you can tell where you're going"),
-            ];
+            v.push(Block::Note("Choose one to see it play at the right side of your screen.".into()));
+            let mut look = vec![Field::new("Each device's own colour", on(f.device_colour, A_DEV_COLOUR)).note("The colour it has on the picture, so you can tell where you're going")];
             if !f.device_colour {
                 look.push(Field::new(
                     "Colour",
-                    vec![Ctl::Swatches {
-                        colors: Accent::ALL.iter().map(|a| hex(a.rgb())).collect(),
-                        selected: Accent::ALL.iter().position(|a| *a == f.accent).unwrap_or(0),
-                        tag: tag(A_ACCENT, 0, 0),
-                    }],
+                    vec![Ctl::Swatches { colors: Accent::ALL.iter().map(|a| hex(a.rgb())).collect(), selected: Accent::ALL.iter().position(|a| *a == f.accent).unwrap_or(0), tag: tag(A_ACCENT, 0, 0) }],
                 ));
             }
             look.push(Field::new(
                 "Size",
-                vec![
-                    Ctl::Slider { steps: SIZES.len(), value: size_i, label: format!("{}×", SIZES[size_i]), tag: tag(A_SIZE, 0, 0) },
-                    Ctl::Button { title: "Play".into(), tag: tag(A_PREVIEW, 0, 0), look: Look::Normal },
-                ],
+                vec![Ctl::Slider { steps: SIZES.len(), value: size_i, label: format!("{}×", SIZES[size_i]), tag: tag(A_SIZE, 0, 0) }, button("Play", tag(A_PREVIEW, 0, 0), Look::Normal)],
             ));
             v.push(Block::Group(look));
         }
         v.extend([
-            Block::Heading("Sound".into()),
-            Block::Group(vec![Field::new("Sound on crossing", switch(f.sound, A_SOUND)).note("A soft pop going over, a tink coming back")]),
-            Block::Heading("When a device connects".into()),
+            Block::Heading("Sounds".into()),
             Block::Group(vec![
-                Field::new("Show a card at its edge", switch(f.connect_cards, A_CONNECT_CARDS)).note("Its name and state, where it sits; also when it disconnects"),
-                Field::new("Play a sound", switch(f.connect_sound, A_CONNECT_SOUND)),
-                Field::new("See the card", vec![Ctl::Button { title: "Show".into(), tag: tag(A_CARD_PREVIEW, 0, 0), look: Look::Normal }]),
+                Field::new("When the pointer crosses", on(f.sound, A_SOUND)).note("A soft pop going over, a tink coming back"),
+                Field::new("When a device connects", on(f.connect_sound, A_CONNECT_SOUND)).note("Not for one that was only gone for a moment"),
             ]),
         ]);
         v
     }
 
     fn shortcuts_blocks(&self) -> Vec<Block> {
-        let keys = |k: &[&str]| Ctl::Keys(k.iter().map(|s| s.to_string()).collect());
-        let always = || vec![Ctl::Status { text: "Always on".into(), tone: Tone::Good }];
+        let keys = |k: &[&str]| vec![Ctl::Keys(k.iter().map(|s| s.to_string()).collect())];
+        let text = |s: &str| vec![Ctl::Text(s.into())];
         vec![
-            Block::Heading("Move between screens".into()),
+            Block::Heading("Come back to this PC".into()),
             Block::Group(vec![
-                Field::new("Jump to device 1–9", vec![keys(&["Ctrl", "Alt", "1…9"])]).note("Press again to come back"),
-                Field::new("Back to this PC", vec![keys(&["Ctrl", "Alt", "0"])]).note("From any device, however many are stacked"),
-                Field::new("Toggle the last device", vec![keys(&["Ctrl", "Alt", "W"])]),
-                Field::new("Always return to this PC", vec![keys(&["Ctrl", "Ctrl", "Ctrl"])]).note("Left Ctrl three times. Works any time"),
+                Field::new("From anywhere, at any time", keys(&["Ctrl", "Ctrl", "Ctrl"])).note("The left Ctrl key three times, quickly"),
+                Field::new("Straight back, however many devices away", keys(&["Ctrl", "Alt", "0"])),
             ]),
-            Block::Heading("Clipboard".into()),
+            Block::Heading("Go to a device".into()),
             Block::Group(vec![
-                Field::new("Type this PC's clipboard on the device", vec![keys(&["Ctrl", "Alt", "V"])])
-                    .note("While on a device. Typed as keystrokes (US layout); press any key to stop"),
+                Field::new("Device 1 to 9", keys(&["Ctrl", "Alt", "1…9"])).note("Its number is beside its name in Arrange. Again to come back"),
+                Field::new("The last device, and back", keys(&["Ctrl", "Alt", "W"])),
+                Field::new("Use these keys on this PC", switch(self.prefs.keys, tag(A_KEYS, 0, 0)))
+                    .note("Turn off if another program needs them. Keys for a device that isn't connected always go to your programs"),
             ]),
-            Block::Note("A keyboard and mouse link only carries input to the device, so copying back to this PC isn't possible.".into()),
-            Block::Heading("On the device".into()),
+            Block::Heading("While on a device".into()),
             Block::Group(vec![
-                Field::new("Show or hide the on-screen keyboard", vec![keys(&["Ctrl", "Alt", "K"])])
-                    .note("iPhone and iPad hide it while a keyboard is connected"),
-                Field::new("Touchpad: three or four fingers up", vec![Ctl::Text("Home".into())])
-                    .note("iPhone, iPad and Android. On Android, sideways is Back; on a PC, the Windows gestures"),
-                Field::new("Touchpad: two fingers", vec![Ctl::Text("Scroll".into())]).note("Pinch zooms on a PC"),
+                Field::new("Type this PC's copied text there", keys(&["Ctrl", "Alt", "V"])).note("Letters, digits and signs of a US keyboard. Any key stops it"),
+                Field::new("Show or hide an iPhone or iPad's keyboard", keys(&["Ctrl", "Alt", "K"])).note("It hides while a keyboard is connected"),
             ]),
-            Block::Heading("Safety".into()),
+            Block::Note("Copying from a device back to this PC isn't possible: a keyboard and mouse only send.".into()),
+            Block::Heading("Touchpad, while on a device".into()),
             Block::Group(vec![
-                Field::new("Release every key and button when control returns", always()).note("Also on sleep, disconnect, lock and quit"),
-                Field::new("Return to this PC for secure screens", always()).note("Ctrl+Alt+Del, UAC prompts and the lock screen keep the keyboard here"),
+                Field::new("Two fingers", text("Scroll")).note("Pinch zooms on a computer"),
+                Field::new("Three or four fingers up", text("Home")).note("iPhone, iPad, Android. On a computer: its open windows"),
+                Field::new("Three or four fingers sideways", text("Back")).note("Android. On a computer: switch windows or desktops"),
+            ]),
+            Block::Banner {
+                text: "Does Windows react to the swipes as well?".into(),
+                sub: "Windows sees them too. In its touchpad settings, set the three- and four-finger swipes to Nothing, and only the device reacts.".into(),
+                tone: if system::swipes_off() { Tone::Good } else { Tone::Quiet },
+                ctls: vec![button("Open touchpad settings", tag(A_TOUCHPAD_SETTINGS, 0, 0), Look::Normal)],
+            },
+        ]
+    }
+
+    fn settings_blocks(&self) -> Vec<Block> {
+        let h = self.health();
+        let on = |v: bool, t: u32| switch(v, tag(t, 0, 0));
+        let theme = match self.prefs.theme {
+            ThemeChoice::Windows => 0,
+            ThemeChoice::Light => 1,
+            ThemeChoice::Dark => 2,
+        };
+        let bt = if h.good { format!("Devices find this PC as “{}”", pc_name()) } else { h.title.clone() };
+        vec![
+            Block::Heading("Start".into()),
+            Block::Group(vec![
+                Field::new("Start with Windows", on(system::login_item(), A_LOGIN)).note("Quietly, near the clock, so your devices are ready"),
+                Field::new("Open this window when I start oneCursor", on(self.settings.show_window, A_SHOWWIN)),
+            ]),
+            Block::Heading("Look".into()),
+            Block::Group(vec![
+                Field::new("Colours", vec![Ctl::Seg { items: vec!["Same as Windows".into(), "Light".into(), "Dark".into()], selected: theme, tag: tag(A_THEME, 0, 0) }]),
+                Field::new(
+                    "Text size",
+                    vec![Ctl::Select { items: SIZES_PCT.iter().map(|p| format!("{p}%")).collect(), selected: SIZES_PCT.iter().position(|p| *p == self.prefs.size).unwrap_or(0), tag: tag(A_TEXT_SIZE, 0, 0) }],
+                )
+                .note("On top of the text size set in Windows"),
+            ]),
+            Block::Heading("Behaviour".into()),
+            Block::Group(vec![
+                Field::new("Stay on this PC in full-screen games", on(self.prefs.games, A_GAMES)).note("Pushing at the side of the screen then never leaves the game; shortcuts still do"),
+                Field::new("Pause oneCursor", on(self.settings.paused, A_PAUSE)).note("Everything stays on this PC until you resume"),
+            ]),
+            Block::Heading("Bluetooth".into()),
+            Block::Group(vec![
+                Field::new("Bluetooth", vec![Ctl::Status { text: h.word, tone: if h.good { Tone::Good } else { Tone::Attention } }]).note(bt),
+                Field::new("Something not connecting?", vec![button("Check again", tag(A_REFRESH_BT, 0, 0), Look::Normal), button("Bluetooth settings", tag(A_OPEN_BT, 0, 0), Look::Normal)]),
+            ]),
+            Block::Heading("Leave".into()),
+            Block::Group(vec![
+                Field::new("Quit oneCursor", vec![button("Quit", tag(A_QUIT, 0, 0), Look::Normal)]).note("Closing this window keeps it running near the clock; quitting stops it"),
             ]),
         ]
     }
 
-    fn general_blocks(&self) -> Vec<Block> {
-        let r = &self.view.res;
-        let a = &self.view.adapter;
-        let pct = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{v:.1}%"));
-        let status = |ok: bool, yes: &str, no: &str| vec![Ctl::Status { text: if ok { yes } else { no }.into(), tone: if ok { Tone::Good } else { Tone::Attention } }];
-        let switch = |on: bool, t: u32| vec![Ctl::Switch { on, tag: tag(t, 0, 0), locked: false }];
-        let button = |title: &str, t: u32| vec![Ctl::Button { title: title.into(), tag: tag(t, 0, 0), look: Look::Normal }];
-        let (word, tone, bt_note) = self.bluetooth_state();
-        let mut radio = vec![Ctl::Status { text: word, tone }];
-        radio.extend(button("Bluetooth settings", A_OPEN_BT));
-        vec![
-            Block::Heading("Resource use".into()),
-            Block::Stats(vec![
-                (format!("{:.1} MB", system::memory_mb()), "Memory now".into()),
-                (format!("{:.1} MB", r.launch_mb), "Memory at launch".into()),
-                (pct(r.idle), "CPU while idle".into()),
-                (pct(r.controlling), "CPU while controlling".into()),
-                (r.latency_p50.map_or("—".into(), |v| format!("{v:.0} ms")), "Pointer to radio".into()),
-            ]),
-            Block::Note("oneCursor sleeps until there's input to send. A dash means not measured yet.".into()),
-            Block::Heading("Bluetooth".into()),
+    fn help_blocks(&self) -> Vec<Block> {
+        let keys = |k: &[&str]| vec![Ctl::Keys(k.iter().map(|s| s.to_string()).collect())];
+        let q = |a: &str, b: &str| [Block::Heading(a.into()), Block::Note(b.into())];
+        let go = |title: &str, t: u32| vec![button(title, tag(t, 0, 0), Look::Normal)];
+        let mut v = vec![
+            Block::Heading("Pointer gone? Get it back".into()),
             Block::Group(vec![
-                Field::new("Bluetooth", radio).note(bt_note),
-                Field::new("Adapter", status(a.present, "Found", "Needs an adapter")).note(if a.present {
-                    format!("Address {}", a.address)
-                } else {
-                    "No Bluetooth adapter was found when oneCursor started".into()
-                }),
-                Field::new("LE peripheral role", status(a.present && a.peripheral_role, "Supported", "Not supported"))
-                    .note("Lets this PC appear to devices as a Bluetooth keyboard and mouse"),
+                Field::new("Press the left Ctrl key three times", keys(&["Ctrl", "Ctrl", "Ctrl"])).note("Brings the pointer and keyboard back to this PC, always"),
+                Field::new("Or lock the PC and unlock it", keys(&["Win", "L"])).note("Windows takes the keyboard back for that, whatever happens"),
             ]),
-            Block::Heading("Touchpad".into()),
+            Block::Heading("How it works".into()),
+            Block::Steps(vec![
+                ("Add".into(), "This PC looks like a Bluetooth keyboard and mouse to your device. Pair it there once.".into()),
+                ("Arrange".into(), "Drag each device to where it sits. Its coloured line is where the pointer crosses.".into()),
+                ("Cross".into(), "Push the pointer through the line. Mouse, touchpad and keyboard work there until you push back.".into()),
+            ]),
+        ];
+        v.extend(q("The device doesn't list this PC", "Keep its Bluetooth page open for half a minute. If this PC is listed there from before, forget it and pair again. The status at the bottom left should say Ready."));
+        v.extend(q("The iPhone shows no pointer", "Turn on Settings › Accessibility › Touch › AssistiveTouch on the iPhone. An iPad shows it by itself."));
+        v.extend(q("It says connected, but nothing moves", "On the device, turn Bluetooth off and on again. If that doesn't help, remove the device here, forget this PC on the device, and add it again."));
+        v.extend(q("It doesn't cross while some windows are in front", "Windows keeps the keyboard and mouse for programs run as administrator. Click any other window first."));
+        v.extend(q("Letters come out wrong", "The device decides what each key types. Set its hardware keyboard language to match your keyboard."));
+        v.extend([
+            Block::Heading("Your privacy".into()),
+            Block::Note(
+                "While the pointer is on a device, oneCursor passes your keys, clicks, scrolling and touchpad gestures to that device, over encrypted Bluetooth. Copied text is read only when you press Ctrl+Alt+V there. None of it is recorded, and oneCursor never connects to the internet. Its settings and a log of what the program does (without anything you type) stay on this PC."
+                    .into(),
+            ),
+            Block::Buttons(vec![button("Privacy policy", tag(A_PRIVACY, 0, 0), Look::Normal)]),
+            Block::Heading("About".into()),
             Block::Group(vec![
-                Field::new("3- and 4-finger swipes go to devices", vec![Ctl::Switch { on: system::swipes_off(), tag: tag(super::A_SWIPES, 0, 0), locked: false }])
-                    .note("Swipe up for Home, sideways for Back (Android). Windows' own swipes are then off on this PC"),
-                Field::new("Touchpad settings", vec![Ctl::Button { title: "Open".into(), tag: tag(super::A_TOUCHPAD_SETTINGS, 0, 0), look: Look::Normal }])
-                    .note("If this PC still reacts to swipes, set Three- and Four-finger gestures › Swipes to Nothing there; Windows applies it at once"),
+                Field::new("Version", vec![Ctl::Text(env!("CARGO_PKG_VERSION").into())]),
+                Field::new("Website", go("Open", A_WEBSITE)),
+                Field::new("Report a problem or ask", go("Open", A_REPORT)).note("Diagnostics and the log help; look through them before you share them"),
+                Field::new("Diagnostics", go("Show", A_DOCTOR)).note("Bluetooth adapter, displays, devices, speed. Ctrl+C copies it"),
+                Field::new("Log", go("Open", A_LOG)).note("What the program did, never what you typed"),
+                Field::new("Open-source licences", go("Open", A_LICENCES)),
             ]),
-            Block::Heading("Startup".into()),
-            Block::Group(vec![
-                Field::new("Open at sign-in", switch(system::login_item(), A_LOGIN)).note("Starts quietly in the tray"),
-                Field::new("Show this window at launch", switch(self.settings.show_window, A_SHOWWIN)).note("When you open oneCursor yourself, not at sign-in"),
-            ]),
-            Block::Heading("Arrange".into()),
-            Block::Group(vec![
-                Field::new("Show offline devices", switch(self.settings.show_offline, A_SHOW_OFFLINE)).note("Off: Arrange shows only connected devices"),
-            ]),
-            Block::Heading("oneCursor".into()),
-            Block::Group(vec![
-                Field::new("Pause oneCursor", switch(self.settings.paused, A_PAUSE)).note("The pointer stays on this PC until you turn this off"),
-                Field::new("How to add a device", button("Show", A_PAIR)).note("The steps for each kind of device, in Arrange"),
-                Field::new("Diagnostics", button("Show", A_DOCTOR)).note("Bluetooth adapter, displays, devices and latency"),
-                Field::new("Log", button("Open", A_LOG)).note(self.log_path.display().to_string()),
-                Field::new("Quit oneCursor", button("Quit", A_QUIT)).note("Closing the window keeps oneCursor in the notification area"),
-            ]),
-        ]
+        ]);
+        v
     }
 }
+
+/// Marks a button's tag as the "yes" of a question: buttons report no value of their own.
+const YES: u32 = 1;
 
 #[cfg(test)]
 mod tests {
@@ -1076,10 +1377,57 @@ mod tests {
     }
 
     #[test]
-    fn activity_times_read_naturally() {
-        assert_eq!(ago(5_000.0), "just now");
-        assert_eq!(ago(125_000.0), "2 min ago");
-        assert_eq!(ago(7_300_000.0), "2 h ago");
+    fn new_devices_never_lie_on_one_another() {
+        let mut s = Settings::default();
+        for i in 0..8 {
+            let id = s.register(&format!("p{i}"));
+            s.set_kind(id, DeviceKind::Android);
+            let (p, e, sp) = free_spot(&s, id);
+            let d = s.by_id_mut(id).unwrap();
+            (d.parent, d.edge, d.span) = (p, e, sp);
+        }
+        for a in &s.devices {
+            for b in s.devices.iter().filter(|b| b.id > a.id && b.parent == a.parent && b.edge == a.edge) {
+                assert!(!overlap(a.span, b.span), "{} on {}", a.name, b.name);
+            }
+        }
+    }
+
+    #[test]
+    fn what_sat_beside_a_removed_device_takes_its_place() {
+        let mut s = Settings::default();
+        let (a, b, c) = (s.register("a"), s.register("b"), s.register("c"));
+        for id in [a, b, c] {
+            s.set_kind(id, DeviceKind::Android);
+        }
+        s.place(a, None, Edge::Top, SPANS[0]);
+        assert!(s.place(b, Some(a), Edge::Top, SPANS[0]));
+        remove_device(&mut s, a);
+        let d = s.by_id(b).unwrap();
+        assert_eq!((d.parent, d.edge), (None, Edge::Top));
+        assert_ne!(s.by_id(c).unwrap().edge, Edge::Top);
+    }
+
+    #[test]
+    fn a_device_paired_again_keeps_its_name_place_and_layouts() {
+        let mut s = Settings::default();
+        let old = s.register("old-address");
+        s.set_kind(old, DeviceKind::Iphone);
+        s.rename(old, "Work phone", "");
+        s.place(old, None, Edge::Top, SPANS[0]);
+        s.save_layout("Desk");
+        let new = s.register("new-address");
+        assert!(join_devices(&mut s, new, old));
+        assert_eq!(s.devices.len(), 1);
+        let d = s.by_id(old).unwrap();
+        assert_eq!((d.peer.as_str(), d.name.as_str(), d.edge), ("new-address", "Work phone", Edge::Top));
+        assert_eq!(s.layouts[0].places.iter().filter(|p| p.peer == "new-address").count(), 1);
+    }
+
+    #[test]
+    fn names_the_user_chose_are_told_from_given_ones() {
+        assert!(is_default_name("iPhone") && is_default_name("Android tablet 2") && is_default_name("Device 11"));
+        assert!(!is_default_name("iPhone of Sam") && !is_default_name("TV room") && !is_default_name("Android "));
     }
 
     #[test]
