@@ -1,5 +1,7 @@
 # Putting the app in the Microsoft Store
 
+**First of all:** merge the branch `windows-host` into `main` on GitHub. The privacy page is on the internet only after that, and both the app and the Store need it.
+
 Everything to type into Partner Center, in the order it asks. Text in boxes can be copied as it is.
 Replace **PointerHop** if you reserve another name.
 
@@ -58,7 +60,7 @@ A warning that the program file is not signed is expected and does not stop the 
 | Privacy policy URL | https://mahendra-shah.github.io/oneCursor/privacy.html |
 | Website | https://mahendra-shah.github.io/oneCursor/ |
 | Support contact | https://github.com/mahendra-shah/oneCursor/issues |
-| Accessibility declaration | Leave off. Screen reader, keyboard and high contrast are supported, but Microsoft wants a full test before you claim it |
+| Accessibility declaration | Leave off. It is built for keyboard, high contrast and screen readers, but Narrator itself has not been tried |
 | Generative AI, pen, purchases | No |
 | System requirements, minimum | Bluetooth, keyboard, mouse |
 
@@ -102,7 +104,7 @@ WHAT YOU CAN DO
 - Type text you copied on the PC on the device
 - Set pointer speed and scrolling for each device
 - Save layouts for home and work
-- Pause at any time. Full-screen games keep the pointer by themselves
+- Pause at any time
 
 WORKS WITH
 - iPhone and iPad with iOS or iPadOS 14 or later. An iPhone shows a pointer when AssistiveTouch is on (Settings, Accessibility, Touch)
@@ -111,7 +113,7 @@ WORKS WITH
 
 GOOD TO KNOW
 - It is a keyboard and mouse only: it doesn't show the other device's screen, and can't copy anything back from it
-- Android TV and Google TV can't pair with a PC
+- Android TV and Google TV are not supported yet
 - Windows doesn't let it work while a program run as administrator is in front
 
 PRIVATE
@@ -128,8 +130,8 @@ Jump to any device with a keyboard shortcut
 Pointer speed and scroll direction for each device
 Saved layouts for home, work and travel
 Types text copied on the PC on the other device
-Full-screen games keep the pointer
-Light, dark and high contrast looks, larger text, keyboard and screen reader use
+Light, dark and high contrast looks, and larger text
+The whole window can be used with the keyboard
 No account, no internet connection, no ads
 ```
 
@@ -191,6 +193,9 @@ Done with the installed package from section 3. If a line fails, don't submit ye
 - [ ] Close the lid or let the PC sleep, wake it: the phone comes back
 - [ ] Restart the PC with **Start with Windows** on: the app is near the clock, the phone comes back
 - [ ] Quit while on the device: the PC's pointer is normal again
+- [ ] In a full-screen game, pushing at the edge stays in the game
+- [ ] Settings › **Start with Windows** switches on and stays on
+- [ ] Help: **Log**, **Open-source licences**, **Diagnostics** and **Privacy policy** all open
 - [ ] A second PC, if you can, best with Windows 10
 
 ## 10. Submission options

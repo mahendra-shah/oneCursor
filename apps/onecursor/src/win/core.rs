@@ -1126,9 +1126,9 @@ impl App {
             }
             Raw::Key { usage, down, repeat } => Input::Key { usage, down, repeat },
             Raw::Consumer { usage, down } => Input::Consumer { usage, down },
-            Raw::Other { down, vk, scan, extended } => {
+            Raw::Other { down, vk, .. } => {
                 if down && self.unmapped_logged.insert(vk) {
-                    log!("a key that devices don't know was pressed (not sent): scan code {scan:#04x}{}", if extended { " extended" } else { "" });
+                    log!("a key that devices don't know was pressed (not sent to them)");
                 }
                 return self.engine.is_remote();
             }

@@ -105,7 +105,7 @@ This builds oneCursor (Rust and the Visual Studio Build Tools are needed), insta
 
 - The shortcuts are `Ctrl+Alt` instead of `Ctrl+Option`. The left Ctrl key three times always brings the pointer back.
 - **Android:** Windows can only offer Bluetooth Low Energy. Some phones insist on classic Bluetooth for keyboards; those pair but never connect.
-- **Android TV** can't pair with a PC, as with a Mac.
+- **Android TV** isn't supported yet: its search lists only devices of the keyboard or remote class, as we saw from a Mac. Not tried from Windows.
 - **Programs run as administrator** keep the keyboard and mouse while they are in front, so crossings stop there.
 - Settings: `%APPDATA%\oneCursor`. Log: `%LOCALAPPDATA%\oneCursor\oneCursor.log`.
 - [Privacy policy](https://mahendra-shah.github.io/oneCursor/privacy.html). For the Microsoft Store package see [packaging/windows/SUBMIT.md](packaging/windows/SUBMIT.md).
