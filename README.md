@@ -28,7 +28,7 @@ oneCursor makes your Mac look like a standard **Bluetooth LE keyboard, mouse and
 
 When the pointer crosses a screen edge you've assigned to a device, your Mac's keyboard, trackpad and mouse drive that device instead. Push back across the edge to return.
 
-**Status:** the macOS host is verified on hardware with an iPhone. The Windows host is new: pointer, clicks, scrolling and typing are checked with an iPhone, other devices are not yet ([Windows](#windows)). A Linux host will use the same platform-independent engine. Results for each device and OS: [docs/compat-matrix.md](docs/compat-matrix.md). Full design: [SPEC.md](SPEC.md).
+**Status:** the macOS host is verified on hardware with an iPhone. The Windows host is new: the pointer, clicks and scrolling are checked with an iPhone, other devices are not yet ([Windows](#windows)). A Linux host will use the same platform-independent engine. Results for each device and OS: [docs/compat-matrix.md](docs/compat-matrix.md). Full design: [SPEC.md](SPEC.md).
 
 ## Features
 

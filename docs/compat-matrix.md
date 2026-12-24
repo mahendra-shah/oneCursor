@@ -100,3 +100,13 @@ Rig: Windows 11 laptop, Intel Wireless Bluetooth (LE peripheral role, LE Secure 
 | W6 | Input hooks on a thread sleeping in `MsgWaitForMultipleObjectsEx` (with a high-resolution timer for report slots) | ✅ Every event delivered (20/20) | Injected moves in a test build |
 | W7 | Footprint | 16.6 MB in the tray, 0.85 MB executable | Task Manager figure, release build |
 
+## Windows host: before the Store (2026-12-24)
+
+Same laptop. Scripted runs against the built-in fake device; no phone was at hand, so W3 and everything on a real device since the Bluetooth part was rewritten is still to be checked.
+
+| # | Question | Result | Evidence |
+|---|---|---|---|
+| W8 | Rewritten Bluetooth thread publishes on the real adapter | ✅ Published in 0.05 s, advertising in 0.17 s | Log of the installed release build |
+| W9 | Cross, park, Left Ctrl ×3 back | ✅ | Cursor position and shape read back at every step |
+| W10 | The program is killed while the pointer is on a device | ✅ The helper process puts the pointer's shapes back and ends | Forced kill, then the arrow read back with `GetIconInfo` |
+| W11 | Screen reader access | ✅ All controls listed, toggled and pressed through UI Automation | PowerShell `UIAutomationClient`; Narrator itself not tried |
